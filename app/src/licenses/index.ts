@@ -103,7 +103,6 @@ export function licenseText(item: ThirdParty): string {
   throw new Error(`no text for ${item.license}`);
 }
 
-// Short names for the list.
 export function licenseLabel(license: string): string {
   return license
     .replace(/[()]/g, '')

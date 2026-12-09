@@ -6,16 +6,24 @@ import ScreenHeader from '../components/ScreenHeader';
 import { useKeyboardHeight } from '../components/useKeyboardHeight';
 import { grouped } from '../components/TxDetails';
 import { Button } from '../components/ui';
-import { Language, t } from '../strings';
+import { MAX_PAYMENTS } from '../core/btc/build';
+import { formatAmount, parseAmount } from '../core/units';
+import { Language, gwaAfter, t } from '../strings';
 import { Theme } from '../theme';
 import { Balance, PendingLines, balanceText } from './Balances';
-import { ASSETS, Asset, FeeChoice } from './flow';
+import { ASSETS, Asset, FeeChoice, decimalsOf, repeatsOf } from './flow';
 import { walletLogos } from './HomeScreen';
 import { Wallet } from './wallets';
 
 export type FeeSpeed = keyof FeeChoice;
 
-export type Draft = { asset: Asset; to: string; amount: string; all: boolean; speed: FeeSpeed };
+export type PayDraft = { to: string; amount: string };
+
+// all applies only while there is a single payment.
+export type Draft = { asset: Asset; pays: PayDraft[]; all: boolean; speed: FeeSpeed };
+
+export const emptyPay: PayDraft = { to: '', amount: '' };
+
 
 type Props = {
   language: Language;
@@ -29,7 +37,7 @@ type Props = {
   onDraft: (draft: Draft) => void;
   onBack: () => void;
   onChangeFrom: () => void;
-  onScanTo: () => void;
+  onScanTo: (index: number) => void;
   onBuild: () => void;
 };
 
@@ -64,13 +72,66 @@ const SendFormScreen: React.FC<Props> = ({
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardHeight();
   const btc = draft.asset === 'BTC' || draft.asset === 'BMB';
-  const ready = draft.to.trim() !== '' && (draft.all || draft.amount.trim() !== '') && (!btc || typeof fees === 'object');
+  const multi = draft.pays.length > 1;
+  const repeats = repeatsOf(draft.pays.map(p => p.to));
+  const filled = draft.pays.every(p => p.to.trim() !== '' && (draft.all || p.amount.trim() !== ''));
+  const decimals = decimalsOf(draft.asset);
+  const amounts = draft.pays.map(p => parseAmount(p.amount, decimals));
+  const badAmount = draft.pays.map((p, i) => !draft.all && p.amount.trim() !== '' && !((amounts[i] ?? 0n) > 0n));
+  const ready = filled && repeats.every(r => r < 0) && !badAmount.some(Boolean) && (!btc || typeof fees === 'object');
+  // A total that skipped a bad row would not be the total being sent.
+  const total = badAmount.some(Boolean) ? null : amounts.reduce<bigint>((sum, a) => sum + (a ?? 0n), 0n);
+
+  const setPay = (i: number, pay: Partial<PayDraft>) =>
+    onDraft({ ...draft, pays: draft.pays.map((p, j) => (j === i ? { ...p, ...pay } : p)) });
+  const addPay = () => onDraft({ ...draft, all: false, pays: [...draft.pays, emptyPay] });
+  const removePay = (i: number) => onDraft({ ...draft, pays: draft.pays.filter((_, j) => j !== i) });
+
+  const balanceLine = (
+    <View style={styles.balanceCol}>
+      <Text style={styles.label}>
+        {t(language, 'bc.form.balance', { amount: `${balanceText(language, balance, draft.asset)} ${draft.asset}` })}
+      </Text>
+      <PendingLines language={language} balance={balance} asset={draft.asset} />
+    </View>
+  );
+
+  const addressField = (i: number, compact: boolean) => (
+    <View style={[styles.field, compact && styles.fieldInner, repeats[i] >= 0 && styles.fieldBad]}>
+      <TextInput
+        style={[styles.input, styles.mono, compact && styles.inputCompact]}
+        value={draft.pays[i].to}
+        onChangeText={to => setPay(i, { to })}
+        editable={!busy}
+        placeholder={t(language, 'bc.form.toPlaceholder')}
+        placeholderTextColor={Theme.colors.textFaint}
+        selectionColor={Theme.colors.primary}
+        autoCapitalize="none"
+        autoCorrect={false}
+        multiline
+      />
+      <Pressable onPress={() => onScanTo(i)} hitSlop={Theme.space.sm} accessibilityRole="button" style={styles.fieldButton}>
+        <Text style={styles.link}>{t(language, 'bc.form.scanTo')}</Text>
+      </Pressable>
+    </View>
+  );
+
+  const addButton =
+    btc && draft.pays.length < MAX_PAYMENTS ? (
+      <Pressable onPress={addPay} accessibilityRole="button" style={({ pressed }) => [styles.add, pressed && styles.pressed]}>
+        <Text style={styles.link}>{t(language, 'bc.form.addPay')}</Text>
+        <Text style={styles.addCount}>{`${draft.pays.length}/${MAX_PAYMENTS}`}</Text>
+      </Pressable>
+    ) : null;
 
   return (
     <View style={[styles.container, { paddingBottom: (keyboard || insets.bottom) + Theme.space.lg }]}>
       <ScreenHeader title={t(language, 'bc.form.title')} onBack={onBack} backLabel={t(language, 'nav.back')} />
       {steps}
-      <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={styles.body}
+        keyboardShouldPersistTaps="handled"
+        pointerEvents={busy ? 'none' : 'auto'}>
         <View style={styles.card}>
           <Text style={styles.label}>{t(language, 'tx.from')}</Text>
           <View style={styles.fromHead}>
@@ -88,57 +149,83 @@ const SendFormScreen: React.FC<Props> = ({
         <Text style={styles.label}>{t(language, 'bc.form.asset')}</Text>
         <View style={styles.chips}>
           {ASSETS[wallet.kind].map(a => (
-            <Chip key={a} label={a} logo={a} on={draft.asset === a} onPress={() => onDraft({ ...draft, asset: a, all: false, amount: '' })} />
+            <Chip key={a} label={a} logo={a} on={draft.asset === a} onPress={() => onDraft({ ...draft, asset: a, all: false, pays: draft.pays.map(p => ({ ...p, amount: '' })) })} />
           ))}
         </View>
 
-        <Text style={styles.label}>{t(language, 'tx.to')}</Text>
-        <View style={styles.field}>
-          <TextInput
-            style={[styles.input, styles.mono]}
-            value={draft.to}
-            onChangeText={to => onDraft({ ...draft, to })}
-            placeholder={t(language, 'bc.form.toPlaceholder')}
-            placeholderTextColor={Theme.colors.textFaint}
-            selectionColor={Theme.colors.primary}
-            autoCapitalize="none"
-            autoCorrect={false}
-            multiline
-          />
-          <Pressable onPress={onScanTo} hitSlop={Theme.space.sm} accessibilityRole="button" style={styles.fieldButton}>
-            <Text style={styles.link}>{t(language, 'bc.form.scanTo')}</Text>
-          </Pressable>
-        </View>
+        {multi ? (
+          <>
+            <View style={styles.labelRow}>
+              <Text style={styles.label}>{t(language, 'bc.form.pays')}</Text>
+              {balanceLine}
+            </View>
+            {draft.pays.map((pay, i) => (
+              <View key={i} style={styles.payCard}>
+                <View style={styles.payHead}>
+                  <Text style={styles.payTitle}>{t(language, 'bc.form.payN', { n: String(i + 1) })}</Text>
+                  <Pressable onPress={() => removePay(i)} hitSlop={Theme.space.sm} accessibilityRole="button">
+                    <Text style={styles.remove}>{t(language, 'bc.form.removePay')}</Text>
+                  </Pressable>
+                </View>
+                {addressField(i, true)}
+                {repeats[i] >= 0 && (
+                  <Text style={styles.error}>{t(language, 'bc.form.samePay', { n: String(repeats[i] + 1), gwa: gwaAfter(repeats[i] + 1) })}</Text>
+                )}
+                <View style={[styles.field, styles.fieldInner]}>
+                  <TextInput
+                    style={[styles.input, styles.inputCompact]}
+                    value={pay.amount}
+                    onChangeText={amount => setPay(i, { amount: amount.replace(',', '.') })}
+                    editable={!busy}
+                    placeholder="0"
+                    placeholderTextColor={Theme.colors.textFaint}
+                    selectionColor={Theme.colors.primary}
+                    keyboardType="decimal-pad"
+                  />
+                  <Text style={[styles.unit, styles.unitEnd]}>{draft.asset}</Text>
+                </View>
+                {badAmount[i] && <Text style={styles.error}>{t(language, 'bc.err.amount')}</Text>}
+              </View>
+            ))}
+            <View style={styles.total}>
+              <Text style={styles.totalLabel}>{t(language, 'bc.form.total')}</Text>
+              <Text style={styles.totalValue}>{total === null ? '—' : `${formatAmount(total, decimals)} ${draft.asset}`}</Text>
+            </View>
+            {addButton}
+          </>
+        ) : (
+          <>
+            <Text style={styles.label}>{t(language, 'tx.to')}</Text>
+            {addressField(0, false)}
 
-        <View style={styles.labelRow}>
-          <Text style={styles.label}>{t(language, 'tx.amount')}</Text>
-          <View style={styles.balanceCol}>
-            <Text style={styles.label}>
-              {t(language, 'bc.form.balance', { amount: `${balanceText(language, balance, draft.asset)} ${draft.asset}` })}
-            </Text>
-            <PendingLines language={language} balance={balance} asset={draft.asset} />
-          </View>
-        </View>
-        <View style={[styles.field, draft.all && styles.fieldOn]}>
-          <TextInput
-            style={[styles.input, draft.all && styles.inputAll]}
-            value={draft.all ? t(language, 'bc.form.all') : draft.amount}
-            editable={!draft.all}
-            onChangeText={amount => onDraft({ ...draft, amount: amount.replace(',', '.') })}
-            placeholder="0"
-            placeholderTextColor={Theme.colors.textFaint}
-            selectionColor={Theme.colors.primary}
-            keyboardType="decimal-pad"
-          />
-          <Text style={styles.unit}>{draft.asset}</Text>
-          <Pressable
-            onPress={() => onDraft({ ...draft, all: !draft.all })}
-            hitSlop={Theme.space.sm}
-            accessibilityRole="button"
-            style={styles.fieldButton}>
-            <Text style={[styles.link, draft.all && styles.linkOn]}>{t(language, 'bc.form.all')}</Text>
-          </Pressable>
-        </View>
+            <View style={styles.labelRow}>
+              <Text style={styles.label}>{t(language, 'tx.amount')}</Text>
+              {balanceLine}
+            </View>
+            <View style={[styles.field, draft.all && styles.fieldOn]}>
+              <TextInput
+                style={[styles.input, draft.all && styles.inputAll]}
+                value={draft.all ? t(language, 'bc.form.all') : draft.pays[0].amount}
+                editable={!draft.all && !busy}
+                onChangeText={amount => setPay(0, { amount: amount.replace(',', '.') })}
+                placeholder="0"
+                placeholderTextColor={Theme.colors.textFaint}
+                selectionColor={Theme.colors.primary}
+                keyboardType="decimal-pad"
+              />
+              <Text style={styles.unit}>{draft.asset}</Text>
+              <Pressable
+                onPress={() => onDraft({ ...draft, all: !draft.all })}
+                hitSlop={Theme.space.sm}
+                accessibilityRole="button"
+                style={styles.fieldButton}>
+                <Text style={[styles.link, draft.all && styles.linkOn]}>{t(language, 'bc.form.all')}</Text>
+              </Pressable>
+            </View>
+            {badAmount[0] && <Text style={styles.error}>{t(language, 'bc.err.amount')}</Text>}
+            {addButton}
+          </>
+        )}
 
         {btc && (
           <>
@@ -226,6 +313,44 @@ const styles = StyleSheet.create({
     backgroundColor: Theme.colors.surface,
   },
   fieldOn: { borderColor: Theme.colors.primary },
+  fieldBad: { borderColor: Theme.colors.dangerText },
+  fieldInner: { minHeight: 44, backgroundColor: Theme.colors.background },
+  inputCompact: { fontSize: 15, paddingVertical: Theme.space.xs },
+  unitEnd: { marginRight: Theme.space.md },
+  payCard: {
+    padding: Theme.space.sm,
+    paddingTop: Theme.space.xs,
+    gap: Theme.space.xs,
+    borderRadius: Theme.radius.md,
+    borderWidth: 1,
+    borderColor: Theme.colors.border,
+    backgroundColor: Theme.colors.surface,
+  },
+  payHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 32, paddingHorizontal: 2 },
+  payTitle: { color: Theme.colors.textMuted, fontSize: 13, fontWeight: '700' },
+  remove: { color: Theme.colors.textFaint, fontSize: 13, fontWeight: '600' },
+  total: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: Theme.space.xs,
+    paddingTop: Theme.space.xs,
+  },
+  totalLabel: { color: Theme.colors.textMuted, fontSize: 14 },
+  totalValue: { color: Theme.colors.text, fontSize: 16, fontWeight: '700' },
+  add: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: Theme.space.xs,
+    minHeight: 46,
+    marginTop: Theme.space.xs,
+    borderRadius: Theme.radius.md,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: Theme.colors.primaryDim,
+  },
+  addCount: { color: Theme.colors.textFaint, fontSize: 13, fontWeight: '600' },
   input: { flex: 1, color: Theme.colors.text, fontSize: 17, paddingVertical: Theme.space.sm },
   inputAll: { color: Theme.colors.primary, fontWeight: '700' },
   mono: { fontFamily: 'monospace', fontSize: 14 },

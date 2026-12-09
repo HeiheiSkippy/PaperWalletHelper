@@ -52,7 +52,12 @@ export function balanceText(language: Language, balance: Balance | undefined, as
   if (balance.status === 'failed') {
     return t(language, 'bc.balance.failed');
   }
-  return formatAmount(balance.value, decimalsOf(asset), 8);
+  const decimals = decimalsOf(asset);
+  // Eight places would show a dust balance as 0, which reads as empty.
+  if (decimals > 8 && balance.value > 0n && balance.value < 10n ** BigInt(decimals - 8)) {
+    return '< 0.00000001';
+  }
+  return formatAmount(balance.value, decimals, 8);
 }
 
 type Props = { language: Language; wallet: Wallet; book: BalanceBook; large?: boolean; onAsset?: (asset: Asset) => void };

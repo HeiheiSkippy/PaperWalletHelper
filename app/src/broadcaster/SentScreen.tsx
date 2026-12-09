@@ -17,6 +17,7 @@ type Props = {
   txid: string;
   // Only EVM sends can fail after broadcast; BTC and BMB pass nothing.
   check?: () => Promise<Outcome>;
+  onExplorer: () => void;
   onClose: () => void;
 };
 
@@ -60,10 +61,11 @@ function useOutcome(check: (() => Promise<Outcome>) | undefined): Shown | null {
   return shown;
 }
 
-const SentScreen: React.FC<Props> = ({ language, loaded, txid, check, onClose }) => {
+const SentScreen: React.FC<Props> = ({ language, loaded, txid, check, onExplorer, onClose }) => {
   const insets = useSafeAreaInsets();
   const shown = useOutcome(check);
-  const failed = shown === 'failed' || shown === 'out-of-gas';
+  const failed = shown === 'failed';
+  const unsure = shown === 'unknown';
   return (
     <View style={[styles.container, { paddingBottom: insets.bottom + Theme.space.lg }]}>
       <ScreenHeader title={t(language, 'bc.sent.title')} />
@@ -73,8 +75,10 @@ const SentScreen: React.FC<Props> = ({ language, loaded, txid, check, onClose })
             <ActivityIndicator color={Theme.colors.primary} />
           </View>
         ) : (
-          <View style={[styles.check, failed && styles.checkFailed]}>
-            <Text style={[styles.checkMark, failed && styles.checkMarkFailed]}>{failed ? '✕' : '✓'}</Text>
+          <View style={[styles.check, failed && styles.checkFailed, unsure && styles.checkWaiting]}>
+            <Text style={[styles.checkMark, failed && styles.checkMarkFailed, unsure && styles.checkMarkUnsure]}>
+              {failed ? '✕' : unsure ? '?' : '✓'}
+            </Text>
           </View>
         )}
         <Text style={styles.lead}>{t(language, 'bc.sent.lead')}</Text>
@@ -102,6 +106,9 @@ const SentScreen: React.FC<Props> = ({ language, loaded, txid, check, onClose })
           <Text style={styles.txid}>
             {txid.startsWith('0x') ? `0x${grouped(txid.slice(2))}` : grouped(txid)}
           </Text>
+          <Pressable onPress={onExplorer} accessibilityRole="link" style={({ pressed }) => pressed && styles.pressed}>
+            <Text style={styles.link}>{t(language, 'bc.asset.explorer')} ↗</Text>
+          </Pressable>
         </View>
       </ScrollView>
       <View style={styles.footer}>
@@ -128,6 +135,8 @@ const styles = StyleSheet.create({
   checkFailed: { backgroundColor: Theme.colors.danger },
   checkMark: { color: Theme.colors.success, fontSize: 28, fontWeight: '900' },
   checkMarkFailed: { color: Theme.colors.text },
+  checkMarkUnsure: { color: Theme.colors.primary },
+  link: { color: Theme.colors.primary, fontSize: 14, fontWeight: '700', paddingTop: Theme.space.sm },
   noteFailed: { color: Theme.colors.dangerText, fontWeight: '700' },
   lead: { color: Theme.colors.text, fontSize: 18, fontWeight: '800', textAlign: 'center' },
   note: { color: Theme.colors.textMuted, fontSize: 14, lineHeight: 21, textAlign: 'center', marginBottom: Theme.space.sm },

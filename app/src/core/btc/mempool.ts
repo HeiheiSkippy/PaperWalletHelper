@@ -328,6 +328,11 @@ export async function broadcastWatched(
       return 'sent';
     }
     if (outcome !== null) {
+      // A refusal can mean the server already has it (a resend, or a slow
+      // first reply); only a server that does not know the txid is a refusal.
+      if (await isKnown(fetcher, chain, txid)) {
+        return 'sent';
+      }
       throw outcome;
     }
     if (await isKnown(fetcher, chain, txid)) {
@@ -337,18 +342,22 @@ export async function broadcastWatched(
       onSlow?.();
     }
   }
-  post.then(() => {
-    if (outcome !== null) {
+  post.then(async () => {
+    if (outcome === 'sent') {
       onLate?.(outcome);
+    } else if (outcome !== null) {
+      onLate?.((await isKnown(fetcher, chain, txid)) ? 'sent' : outcome);
     }
   });
   return 'unknown';
 }
 
+// Only a status object counts; any other 200 reply (an error page, "{}")
+// says nothing about the transaction.
 async function isKnown(fetcher: Fetcher, chain: Chain, txid: string): Promise<boolean> {
   try {
-    await request(fetcher, `${MEMPOOL_API[chain]}/tx/${txid}/status`);
-    return true;
+    const status = JSON.parse(await request(fetcher, `${MEMPOOL_API[chain]}/tx/${txid}/status`)) as unknown;
+    return typeof (status as { confirmed?: unknown } | null)?.confirmed === 'boolean';
   } catch {
     return false;
   }

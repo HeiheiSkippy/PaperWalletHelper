@@ -96,6 +96,11 @@ export function decodeCbor(bytes: Uint8Array): CborValue {
         const out = new Map<CborValue, CborValue>();
         for (let i = 0; i < n; i++) {
           const key = item(depth + 1);
+          // A repeated key could be read one way by us and another way by
+          // whoever built the request; refuse it rather than pick one.
+          if ((typeof key !== 'bigint' && typeof key !== 'string') || out.has(key)) {
+            throw new CborError('map key is repeated or not a number or text');
+          }
           out.set(key, item(depth + 1));
         }
         return out;

@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md)
 
-> Latest version: Offline app **1.2.0**, Online app **1.1.0**. See the [release](https://github.com/HeiheiSkippy/PaperWalletHelper/releases/tag/v1.2.0) for what changed.
+> Latest version: Offline app **1.2.0**, Online app **1.3.0**. See the [release](https://github.com/HeiheiSkippy/PaperWalletHelper/releases/tag/v1.3.0) for what changed.
 
 A pair of Android apps for using BTC/BMB and EVM (BSC) paper wallets in an air-gapped setup. The Offline app
 (PaperWallet Helper Offline) runs on a device with every external connection cut off and signs transactions with
@@ -48,6 +48,8 @@ This is an unofficial tool built by an individual and has not had a security aud
 Both apps are distributed only through this repository's
 [Releases](https://github.com/HeiheiSkippy/PaperWalletHelper/releases). APKs obtained any other way may have
 been tampered with.
+
+To be notified of new versions, sign in to GitHub and choose Watch → Custom → Releases on this repository.
 
 Each release lists the commit hash it was built from. The SHA-256 fingerprint of the official APK signing key is:
 
@@ -111,8 +113,9 @@ will not be byte-for-byte identical to the official ones.
 ## Verifying that a release matches the source
 
 The official APKs are built in the same container. Check out the commit listed in the release
-(`git checkout <commit hash>`) and run the commands above unchanged; the APKs you get differ from the official ones
-only in their signatures. The build path ends up in the native libraries, so keep the path inside the container
+(`git checkout <commit hash>`) and run the commands above unchanged; the APKs you get should differ from the official
+ones only in their signatures. The `Dockerfile` does not yet pin the exact versions of the Ubuntu packages and some
+Android components, so a rebuild done much later may differ slightly; the next version will pin these too. The build path ends up in the native libraries, so keep the path inside the container
 (`/work/PaperWalletHelper`) as it is.
 
 Compare the archive entries while skipping the signature files (`META-INF/MANIFEST.MF`, `META-INF/*.SF`, `*.RSA`,

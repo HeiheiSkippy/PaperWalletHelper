@@ -2,7 +2,7 @@ import { ethHex } from 'micro-eth-signer';
 import { ERC20, createContract } from 'micro-eth-signer/abi.js';
 import { normalizeAddress, sameAddress } from '../core/address';
 import { FinalizeError, finalizeSigned } from '../core/btc/broadcast';
-import { BuildError, buildPsbt, readRecipient } from '../core/btc/build';
+import { BuildError, Payment, Recipient, buildPsbt, checkPays, readRecipient } from '../core/btc/build';
 import { Chain } from '../core/btc/chain';
 import {
   Fetcher,
@@ -19,7 +19,8 @@ import { readTransaction } from '../core/btc/psbt';
 import { MAX_GAS_PRICE } from '../core/chain';
 import { attachSignature } from '../core/evm/broadcast';
 import { BNB_DECIMALS, EvmAsset, EvmError, TOKENS, Token, buildSend, gasLimitFor, readSend } from '../core/evm/send';
-import { QrPayload, evmTxHash, qrParts } from '../core/qr';
+import { EvmBatchView, readSendBatch } from '../core/evm/batch';
+import { EvmBatchTx, QrPayload, evmBatchHash, evmTxHash, qrParts } from '../core/qr';
 import { CallRequest, Client, RpcError } from '../core/rpc';
 import { parseAmount } from '../core/units';
 import { Loaded } from '../tx';
@@ -43,10 +44,15 @@ export function decimalsOf(asset: Asset): number {
 }
 
 export class SendError extends Error {
-  constructor(readonly code: string, message: string) {
+  // index: which payment, set only when there are several.
+  constructor(readonly code: string, message: string, readonly index?: number) {
     super(message);
     this.name = 'SendError';
   }
+}
+
+export function errorIndex(e: unknown): number | undefined {
+  return e instanceof SendError || e instanceof BuildError || e instanceof EvmError ? e.index : undefined;
 }
 
 export function errorCode(e: unknown): string {
@@ -106,6 +112,14 @@ export function explorerUrl(wallet: Wallet, asset: Asset): string {
   return `https://bscscan.com/token/${TOKENS[asset].address}?a=${wallet.address}`;
 }
 
+// The chain's own record, for the user to check what the node reported.
+export function txExplorerUrl(chain: Chain | 'BSC', txid: string): string {
+  if (chain === 'BSC') {
+    return `https://bscscan.com/tx/${txid}`;
+  }
+  return chain === 'BTC' ? `https://mempool.space/tx/${txid}` : `https://blockchain.mobick.info/tx/${txid}`;
+}
+
 export type FeeChoice = { fast: number; normal: number; slow: number };
 
 export async function feeChoices(net: Net, chain: Chain): Promise<FeeChoice> {
@@ -115,23 +129,38 @@ export async function feeChoices(net: Net, chain: Chain): Promise<FeeChoice> {
 
 export type Pending = { loaded: Loaded; parts: string[]; chain: Chain | 'BSC' };
 
+export type PayText = { to: string; amount: string | 'all' };
+
 export type SendRequest = {
   wallet: Wallet;
   asset: Asset;
-  to: string;
-  amount: string | 'all';
+  pays: PayText[];
   feeRate?: number;
 };
 
-function amountOf(req: SendRequest): bigint | 'all' {
-  if (req.amount === 'all') {
+function amountOf(asset: Asset, amount: string | 'all', index?: number): bigint | 'all' {
+  if (amount === 'all') {
     return 'all';
   }
-  const value = parseAmount(req.amount, decimalsOf(req.asset));
+  const value = parseAmount(amount, decimalsOf(asset));
   if (value === null || value <= 0n) {
-    throw new SendError('amount', 'amount is not a positive number');
+    throw new SendError('amount', 'amount is not a positive number', index);
   }
   return value;
+}
+
+function addressKey(text: string): string {
+  try {
+    return readRecipient(text).address;
+  } catch {
+    return text.trim();
+  }
+}
+
+// For each address, the index of an earlier equal address, or -1.
+export function repeatsOf(addresses: string[]): number[] {
+  const keys = addresses.map(addressKey);
+  return keys.map((k, i) => (k === '' || keys.indexOf(k) === i ? -1 : keys.indexOf(k)));
 }
 
 export async function buildPending(net: Net, req: SendRequest): Promise<Pending> {
@@ -142,14 +171,25 @@ export async function buildPending(net: Net, req: SendRequest): Promise<Pending>
 }
 
 async function buildBtc(net: Net, req: SendRequest, chain: Chain): Promise<Pending> {
-  const to = readRecipient(req.to);
-  const amount = amountOf(req);
   const from = btcAddress(req.wallet);
-  if (to.address === from.address) {
-    throw new SendError('self', 'recipient is the sending wallet');
-  }
+  const multi = req.pays.length > 1;
+  const pays: Payment[] = req.pays.map((p, i) => {
+    const at = multi ? i : undefined;
+    let to: Recipient;
+    try {
+      to = readRecipient(p.to);
+    } catch (e) {
+      throw e instanceof BuildError ? new BuildError(e.code, e.message, at) : e;
+    }
+    if (to.address === from.address) {
+      throw new SendError('self', 'recipient is the sending wallet', at);
+    }
+    return { to, amount: amountOf(req.asset, p.amount, at) };
+  });
+  // Checked before the network call so a bad form never waits on the server.
+  checkPays(pays);
   const utxos = await fetchUtxos(net.fetcher, chain, from.address, from.script);
-  const built = buildPsbt({ chain, from, utxos, to, amount, feeRate: req.feeRate ?? 1 });
+  const built = buildPsbt({ chain, from, utxos, pays, feeRate: req.feeRate ?? 1 });
   return {
     loaded: { kind: 'btc', psbt: built.psbt, view: readTransaction(built.psbt) },
     parts: qrParts({ kind: 'psbt', psbt: built.psbt }),
@@ -171,29 +211,31 @@ async function estimate(net: Net, req: CallRequest): Promise<bigint> {
   }
 }
 
-export type Outcome = 'waiting' | 'ok' | 'failed' | 'out-of-gas';
+export type Outcome = 'waiting' | 'ok' | 'failed';
 
-export async function evmOutcome(net: Net, hash: string, gasLimit: bigint): Promise<Outcome> {
+// What the node reports; the cause of a failure is not guessed.
+export async function evmOutcome(net: Net, hash: string): Promise<Outcome> {
   const receipt = await net.client.receipt(hash);
   if (receipt === null) {
     return 'waiting';
   }
-  if (receipt.ok) {
-    return 'ok';
-  }
-  return receipt.gasUsed >= gasLimit ? 'out-of-gas' : 'failed';
+  return receipt.ok ? 'ok' : 'failed';
 }
 
 async function buildEvm(net: Net, req: SendRequest, asset: EvmAsset): Promise<Pending> {
+  if (req.pays.length !== 1) {
+    throw new SendError('recipients', 'BSC sends take a single recipient');
+  }
+  const [pay] = req.pays;
   const from = req.wallet.address;
-  const to = normalizeAddress(req.to);
+  const to = normalizeAddress(pay.to);
   if (!to) {
     throw new SendError('recipient', 'invalid recipient');
   }
   if (sameAddress(to, from)) {
     throw new SendError('self', 'recipient is the sending wallet');
   }
-  const requested = amountOf(req);
+  const requested = amountOf(asset, pay.amount);
   const [nonce, gasPrice, bnb] = await Promise.all([
     net.client.nonce(from),
     net.client.gasPrice(),
@@ -232,6 +274,88 @@ async function buildEvm(net: Net, req: SendRequest, asset: EvmAsset): Promise<Pe
     loaded: { kind: 'evm', from, unsigned, view: readSend(unsigned) },
     parts: qrParts({ kind: 'evm-tx', from, unsigned }),
     chain: 'BSC',
+  };
+}
+
+export type PendingBatch = { txs: EvmBatchTx[]; hash: Uint8Array; view: EvmBatchView; parts: string[] };
+
+// Several BSC recipients: one transaction each, consecutive nonces, one gas
+// price, balances checked against the totals.
+export async function buildEvmBatch(net: Net, req: SendRequest): Promise<PendingBatch> {
+  const asset = req.asset;
+  if (asset === 'BTC' || asset === 'BMB') {
+    throw new SendError('recipients', 'not a BSC send');
+  }
+  if (req.pays.length < 2) {
+    throw new SendError('recipients', 'a batch takes two or more recipients');
+  }
+  const from = req.wallet.address;
+  const pays = req.pays.map((p, i) => {
+    const to = normalizeAddress(p.to);
+    if (!to) {
+      throw new SendError('recipient', 'invalid recipient', i);
+    }
+    if (sameAddress(to, from)) {
+      throw new SendError('self', 'recipient is the sending wallet', i);
+    }
+    const amount = amountOf(asset, p.amount, i);
+    if (amount === 'all') {
+      throw new SendError('amount', 'all is for a single recipient', i);
+    }
+    return { to, amount };
+  });
+  pays.forEach((p, i) => {
+    if (pays.slice(0, i).some(q => sameAddress(q.to, p.to))) {
+      throw new SendError('duplicate', 'same recipient twice', i);
+    }
+  });
+  const [nonce, gasPrice, bnb] = await Promise.all([
+    net.client.nonce(from),
+    net.client.gasPrice(),
+    net.client.bnbBalance(from),
+  ]);
+  if (gasPrice <= 0n || gasPrice > MAX_GAS_PRICE) {
+    throw new SendError('gas-price', `gas price ${gasPrice} is over the cap`);
+  }
+  const limits: bigint[] = [];
+  for (const [i, p] of pays.entries()) {
+    const call =
+      asset === 'BNB'
+        ? { from, to: p.to, value: p.amount }
+        : { from, to: TOKENS[asset].address, data: ethHex.encode(erc20.transfer.encodeInput({ to: p.to, value: p.amount })) };
+    try {
+      limits.push(gasLimitFor(asset, await estimate(net, call)));
+    } catch (e) {
+      if (e instanceof SendError || e instanceof EvmError) {
+        throw new SendError(e.code, e.message, i);
+      }
+      throw e;
+    }
+  }
+  const total = pays.reduce((sum, p) => sum + p.amount, 0n);
+  const gas = limits.reduce((sum, l) => sum + l * gasPrice, 0n);
+  if (asset === 'BNB') {
+    if (total + gas > bnb) {
+      throw new SendError('insufficient', 'BNB balance does not cover the amounts and gas');
+    }
+  } else {
+    const balance = await net.client.tokenBalance(TOKENS[asset].address, from);
+    if (total > balance) {
+      throw new SendError('insufficient', 'token balance does not cover the amounts');
+    }
+    if (gas > bnb) {
+      throw new SendError('no-gas', 'BNB balance does not cover the gas');
+    }
+  }
+  const txs = pays.map((p, i) => ({
+    from,
+    unsigned: buildSend({ asset, to: p.to, amount: p.amount }, { nonce: nonce + BigInt(i), gasPrice, gasLimit: limits[i] }),
+  }));
+  return {
+    txs,
+    hash: evmBatchHash(txs),
+    view: readSendBatch(txs),
+    parts: qrParts({ kind: 'evm-batch', purpose: 'send', txs }),
   };
 }
 

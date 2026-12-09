@@ -7,6 +7,7 @@ FROM eclipse-temurin:17-jdk-jammy@sha256:73ed442231ec66cfe48cae0b263ce619a75ab96
 ARG NODE_VERSION=24.19.0
 ARG NODE_SHA256=14b342e71204f811bde6153be8e04b62aef63c236fef92b55f9c83154b409647
 ARG CMDLINE_TOOLS_VERSION=11076708
+ARG CMDLINE_TOOLS_SHA256=2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
 ARG PLATFORM_VERSION=36
 ARG BUILDTOOLS_VERSION=36.0.0
 ARG NDK_VERSION=27.1.12297006
@@ -28,6 +29,7 @@ RUN curl -fsSL -o /tmp/node.tar.xz \
 RUN mkdir -p "${ANDROID_SDK_ROOT}/cmdline-tools" && \
     curl -fsSL -o /tmp/cmdline.zip \
         "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS_VERSION}_latest.zip" && \
+    echo "${CMDLINE_TOOLS_SHA256}  /tmp/cmdline.zip" | sha256sum -c - && \
     unzip -q /tmp/cmdline.zip -d "${ANDROID_SDK_ROOT}/cmdline-tools" && \
     mv "${ANDROID_SDK_ROOT}/cmdline-tools/cmdline-tools" "${ANDROID_SDK_ROOT}/cmdline-tools/latest" && \
     rm /tmp/cmdline.zip && \

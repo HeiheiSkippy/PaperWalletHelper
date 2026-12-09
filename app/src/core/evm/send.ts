@@ -33,10 +33,14 @@ export type EvmErrorCode =
   | 'nonce'
   | 'wrong-key'
   | 'signature'
-  | 'different';
+  | 'different'
+  | 'batch'
+  | 'duplicate'
+  | 'self';
 
 export class EvmError extends Error {
-  constructor(readonly code: EvmErrorCode, message: string) {
+  // index: which transaction of a batch, counted from 0.
+  constructor(readonly code: EvmErrorCode, message: string, readonly index?: number) {
     super(message);
     this.name = 'EvmError';
   }
@@ -106,7 +110,7 @@ export function readSend(unsigned: Uint8Array): EvmView {
   const body = data.replace(/^0x/, '').toLowerCase();
   if (body === '') {
     const recipient = normalizeAddress(to);
-    if (!recipient) {
+    if (!recipient || /^0x0{40}$/.test(recipient)) {
       fail('address', 'invalid recipient');
     }
     if (value <= 0n) {

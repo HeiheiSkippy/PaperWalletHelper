@@ -26,6 +26,7 @@ type Props = {
   onSendFrom: (wallet: Wallet) => void;
   onMove: (index: number, step: -1 | 1) => void;
   onSettings: () => void;
+  notices?: React.ReactNode;
 };
 
 export function walletLogos(wallet: Wallet): string[] {
@@ -54,6 +55,7 @@ const HomeScreen: React.FC<Props> = ({
   onSendFrom,
   onMove,
   onSettings,
+  notices,
 }) => {
   const insets = useSafeAreaInsets();
   const [ordering, setOrdering] = useState(false);
@@ -99,6 +101,8 @@ const HomeScreen: React.FC<Props> = ({
           disabled={reordering}
           style={styles.cta}
         />
+
+        {notices}
 
         <View style={styles.caption}>
           {reordering ? (

@@ -11,6 +11,11 @@ export const LANGUAGES: { code: Language; label: string; alt: string }[] = [
 
 const dicts: Record<Language, Dict> = { ko, en };
 
+// Korean particle after a number: 과 follows a final consonant (일, 삼, 육, 칠, 팔, 십, 영), 와 a vowel.
+export function gwaAfter(n: number): string {
+  return [0, 1, 3, 6, 7, 8].includes(n % 10) ? '과' : '와';
+}
+
 export function t(lang: Language, key: string, params?: Record<string, string>): string {
   let text = dicts[lang][key] ?? ko[key] ?? key;
   if (params) {

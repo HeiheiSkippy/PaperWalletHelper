@@ -18,11 +18,23 @@ const UUID_TAG = 37;
 const MAGIC = [0x42, 0x50, 0x57, 0x01]; // "BPW" v1
 const KIND_EVM_TX = 0x01;
 const KIND_EVM_SIG = 0x02;
+const KIND_EVM_BATCH = 0x03;
+const KIND_EVM_SIGS = 0x04;
+// The purpose byte is written by the broadcaster, so it is never trusted on
+// its own: each purpose has its own checks and its own signer screen.
+const PURPOSE_SEND = 0x01;
+const MAX_BATCH_TX_LENGTH = 512;
+const SIG_LENGTH = 32 + 32 + 1;
 
 // A 34KB PSBT at 600 bytes every 200ms reads in about 12s on a Galaxy Note8.
 const PSBT_PART_LENGTH = 600;
 export const QR_FRAME_MS = 200;
 const BYTES_PART_LENGTH = 200;
+// Caps on what one scan may collect, so a QR that never completes cannot
+// grow memory without end. 500 pieces of 600 bytes is far above any PSBT
+// this app builds.
+const MAX_PIECES = 500;
+const MAX_PARTS_SEEN = MAX_PIECES * 4;
 
 export type QrPayload =
   | { kind: 'psbt'; psbt: Uint8Array }
@@ -30,7 +42,11 @@ export type QrPayload =
   // answer then goes back as an eth-signature.
   | { kind: 'evm-tx'; from: string; unsigned: Uint8Array; request?: { id: Uint8Array | null } }
   | { kind: 'evm-sig'; txHash: Uint8Array; signature: EvmSignature }
-  | { kind: 'eth-sig'; requestId: Uint8Array | null; chainId: bigint; signature: EvmSignature };
+  | { kind: 'eth-sig'; requestId: Uint8Array | null; chainId: bigint; signature: EvmSignature }
+  | { kind: 'evm-batch'; purpose: 'send'; txs: EvmBatchTx[] }
+  | { kind: 'evm-sigs'; batchHash: Uint8Array; signatures: EvmSignature[] };
+
+export type EvmBatchTx = { from: string; unsigned: Uint8Array };
 
 export type QrErrorCode = 'not-ur' | 'wrong-type' | 'broken' | 'not-this-app';
 
@@ -118,8 +134,92 @@ function decodeSignRequest(cbor: Uint8Array): QrPayload {
   return { kind: 'evm-tx', from, unsigned: signData, request: { id } };
 }
 
+function encodeBatch(txs: EvmBatchTx[]): Uint8Array {
+  if (txs.length < 1 || txs.length > 255) {
+    throw new QrError('broken', 'bad batch size');
+  }
+  const out: number[] = [...MAGIC, KIND_EVM_BATCH, PURPOSE_SEND, txs.length];
+  for (const { from, unsigned } of txs) {
+    const address = normalizeAddress(from);
+    if (!address || unsigned.length < 1 || unsigned.length > MAX_BATCH_TX_LENGTH) {
+      throw new QrError('broken', 'bad batch item');
+    }
+    out.push(...Buffer.from(address.slice(2), 'hex'), Math.floor(unsigned.length / 256), unsigned.length % 256, ...unsigned);
+  }
+  return Uint8Array.from(out);
+}
+
+// The signature batch names the request by this hash, taken over the whole
+// record so the purpose and order are covered too.
+export function evmBatchHash(txs: EvmBatchTx[]): Uint8Array {
+  return keccak_256(encodeBatch(txs));
+}
+
+function decodeBatch(bytes: Uint8Array): QrPayload {
+  const body = bytes.slice(MAGIC.length + 1);
+  if (body.length < 2 || body[0] !== PURPOSE_SEND) {
+    throw new QrError('not-this-app', `unknown batch purpose ${body[0]}`);
+  }
+  const count = body[1];
+  const txs: EvmBatchTx[] = [];
+  let at = 2;
+  for (let i = 0; i < count; i++) {
+    if (at + 22 > body.length) {
+      throw new QrError('broken', 'batch item is cut');
+    }
+    const from = normalizeAddress('0x' + Buffer.from(body.slice(at, at + 20)).toString('hex'));
+    const length = body[at + 20] * 256 + body[at + 21];
+    at += 22;
+    if (!from || length < 1 || length > MAX_BATCH_TX_LENGTH || at + length > body.length) {
+      throw new QrError('broken', 'bad batch item');
+    }
+    txs.push({ from, unsigned: body.slice(at, at + length) });
+    at += length;
+  }
+  if (count === 0 || at !== body.length) {
+    throw new QrError('broken', 'batch size does not match');
+  }
+  return { kind: 'evm-batch', purpose: 'send', txs };
+}
+
+function decodeSigs(body: Uint8Array): QrPayload {
+  const count = body.length < 33 ? 0 : body[32];
+  if (count === 0 || body.length !== 33 + count * SIG_LENGTH) {
+    throw new QrError('broken', 'signature batch size does not match');
+  }
+  const signatures: EvmSignature[] = [];
+  for (let i = 0; i < count; i++) {
+    const at = 33 + i * SIG_LENGTH;
+    if (body[at + 64] > 1) {
+      throw new QrError('broken', 'bad signature record');
+    }
+    signatures.push({
+      r: toBig(body.slice(at, at + 32)),
+      s: toBig(body.slice(at + 32, at + 64)),
+      yParity: body[at + 64],
+    });
+  }
+  return { kind: 'evm-sigs', batchHash: body.slice(0, 32), signatures };
+}
+
 function encodeRecord(payload: QrPayload): Uint8Array {
   switch (payload.kind) {
+    case 'evm-batch':
+      return encodeBatch(payload.txs);
+    case 'evm-sigs': {
+      const { batchHash, signatures } = payload;
+      if (batchHash.length !== 32 || signatures.length < 1 || signatures.length > 255) {
+        throw new QrError('broken', 'bad signature batch');
+      }
+      const out: number[] = [...MAGIC, KIND_EVM_SIGS, ...batchHash, signatures.length];
+      for (const { r, s, yParity } of signatures) {
+        if (yParity !== 0 && yParity !== 1) {
+          throw new QrError('broken', 'bad signature record');
+        }
+        out.push(...toBytes32(r), ...toBytes32(s), yParity);
+      }
+      return Uint8Array.from(out);
+    }
     case 'eth-sig':
       return encodeEthSignature(payload);
     case 'psbt':
@@ -170,6 +270,12 @@ function decodeRecord(type: string, bytes: Uint8Array): QrPayload {
       signature: { r: toBig(body.slice(32, 64)), s: toBig(body.slice(64, 96)), yParity: body[96] },
     };
   }
+  if (kind === KIND_EVM_BATCH) {
+    return decodeBatch(bytes);
+  }
+  if (kind === KIND_EVM_SIGS) {
+    return decodeSigs(body);
+  }
   throw new QrError('not-this-app', `unknown record kind ${kind}`);
 }
 
@@ -217,7 +323,14 @@ export class QrCollector {
     }
     this.type = type;
 
+    const header = /^ur:[^/]+\/\d+-(\d+)\//.exec(part);
+    if (header && Number(header[1]) > MAX_PIECES) {
+      throw new QrError('broken', 'too many pieces');
+    }
     if (!this.seen.has(part)) {
+      if (this.seen.size >= MAX_PARTS_SEEN) {
+        throw new QrError('broken', 'too many parts without completing');
+      }
       this.seen.add(part);
       if (!this.decoder.receivePart(part)) {
         throw new QrError('broken', 'part did not decode');

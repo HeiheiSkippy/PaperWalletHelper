@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-> 최신 버전: 서명앱 **1.2.0**, 전송앱 **1.1.0**. 달라진 점은 [릴리스](https://github.com/HeiheiSkippy/PaperWalletHelper/releases/tag/v1.2.0)에서 확인하세요.
+> 최신 버전: 서명앱 **1.2.0**, 전송앱 **1.3.0**. 달라진 점은 [릴리스](https://github.com/HeiheiSkippy/PaperWalletHelper/releases/tag/v1.3.0)에서 확인하세요.
 
 BTC·BMB와 EVM(BSC) 종이지갑을 에어갭 방식으로 쓰게 해 주는 안드로이드 앱 한 쌍입니다.
 서명앱(PaperWallet Helper Offline)이 외부 연결을 끊은 기기에서 종이지갑의 개인키 QR로 거래에 서명하고,
@@ -44,6 +44,8 @@ BTC·BMB와 EVM(BSC) 종이지갑을 에어갭 방식으로 쓰게 해 주는 �
 
 두 앱은 이 저장소의 [릴리스](https://github.com/HeiheiSkippy/PaperWalletHelper/releases)에서만 배포합니다.
 다른 경로로 전달받은 APK는 변조의 위험이 있습니다.
+
+GitHub 계정으로 이 저장소의 Watch → Custom → Releases를 선택하면 새 버전 알림을 받을 수 있습니다.
 
 릴리스에는 빌드에 사용한 커밋 해시를 함께 적습니다. 공식 APK의 서명 키 SHA-256 지문은 다음과 같습니다.
 
@@ -105,8 +107,10 @@ APK는 `out/`에 생성되며 저장소에 있는 시험용 키로 서명됩니�
 ## 배포본이 소스와 일치하는지 확인하는 방법
 
 공식 APK도 위의 컨테이너에서 빌드합니다. 릴리스에 적힌 커밋을 받아(`git checkout <커밋 해시>`) 위 명령 그대로
-빌드하면, 배포본과 서명만 다른 APK가 생성됩니다. 네이티브 라이브러리에 빌드 경로가 들어가므로 컨테이너 안의
-경로(`/work/PaperWalletHelper`)는 바꾸지 않습니다.
+빌드하면 배포본과 서명만 다른 APK가 나와야 합니다. 다만 지금 `Dockerfile`은 우분투 패키지와 일부 안드로이드
+구성 요소의 세부 버전까지는 고정하지 않아, 시간이 지나 다시 빌드하면 내용이 조금 다를 수 있습니다. 다음 버전에서
+이 부분도 고정할 예정입니다. 네이티브 라이브러리에 빌드 경로가 들어가므로 컨테이너 안의 경로(`/work/PaperWalletHelper`)는
+바꾸지 않습니다.
 
 비교는 서명 파일(`META-INF/MANIFEST.MF`, `META-INF/*.SF`, `*.RSA`, `*.DSA`, `*.EC`)을 뺀 압축 항목을 대조하거나
 diffoscope 같은 도구로 합니다.

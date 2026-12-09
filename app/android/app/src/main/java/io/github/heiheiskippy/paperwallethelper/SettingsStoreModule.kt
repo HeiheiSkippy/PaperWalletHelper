@@ -35,9 +35,8 @@ class SettingsStoreModule(reactContext: ReactApplicationContext) :
     return value
   }
 
-  override fun save(json: String) {
+  override fun save(json: String): Boolean =
     prefs.edit().putString(KEY_VALUE, json).putString(KEY_MAC, macOf(json)).commit()
-  }
 
   override fun tampered(): Boolean = wasTampered
 

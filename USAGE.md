@@ -57,7 +57,7 @@ Air-gapped signing with paper wallets takes two devices: you install the Offline
 - When the page opens, check that the address bar starts with `github.com/HeiheiSkippy/PaperWalletHelper`.
 - During installation, Google Play Protect may ask whether to send the app for scanning. You can send it; installation may take a little longer while it is scanned. Not sending it has no effect on installing or using the app.
 - Always download both apps directly from the Releases of `https://github.com/HeiheiSkippy/PaperWalletHelper`. Do not accept APKs passed along any other way.
-- The apps have no in-app update notice. Check GitHub Releases for new versions and download them from there.
+- The apps have no in-app update notice. Check GitHub Releases for new versions and download them from there. To be notified of new versions, sign in to GitHub and choose Watch → Custom → Releases on this repository.
 
 ## 3. Sending with an air-gapped signature
 

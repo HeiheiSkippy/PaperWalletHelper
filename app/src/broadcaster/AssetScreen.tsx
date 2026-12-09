@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AssetLogo from '../components/AssetLogo';
@@ -19,7 +19,7 @@ type Props = {
   wallet: Wallet;
   asset: Asset;
   balance: Balance | undefined;
-  onBalance: (balance: Holdings) => void;
+  beginReading: () => (held: Holdings) => void;
   onBack: () => void;
   onSend: () => void;
 };
@@ -37,23 +37,39 @@ function when(time: number | null): string {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-const AssetScreen: React.FC<Props> = ({ language, net, wallet, asset, balance, onBalance, onBack, onSend }) => {
+const AssetScreen: React.FC<Props> = ({ language, net, wallet, asset, balance, beginReading, onBack, onSend }) => {
   const insets = useSafeAreaInsets();
   const btc = asset === 'BTC' || asset === 'BMB';
   const [history, setHistory] = useState<History>({ status: 'loading' });
 
+  // A reading left behind (newer one started, or the screen closed) is dropped.
+  const reading = useRef(0);
+  useEffect(
+    () => () => {
+      reading.current++;
+    },
+    [],
+  );
   const load = useCallback(() => {
     if (asset !== 'BTC' && asset !== 'BMB') {
       return;
     }
+    const mine = ++reading.current;
+    const apply = beginReading();
     setHistory({ status: 'loading' });
     historyOf(net, wallet, asset)
       .then(({ balance: value, entries }) => {
-        onBalance(value);
-        setHistory({ status: 'ok', entries });
+        if (mine === reading.current) {
+          apply(value);
+          setHistory({ status: 'ok', entries });
+        }
       })
-      .catch(() => setHistory({ status: 'failed' }));
-  }, [asset, net, onBalance, wallet]);
+      .catch(() => {
+        if (mine === reading.current) {
+          setHistory({ status: 'failed' });
+        }
+      });
+  }, [asset, beginReading, net, wallet]);
 
   useEffect(load, [load]);
 

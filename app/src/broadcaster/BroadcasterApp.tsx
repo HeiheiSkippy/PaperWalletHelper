@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, StatusBar } from 'react-native';
+import { Alert, AppState, BackHandler, Linking, StatusBar } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import StepBar from '../components/StepBar';
 import { QrCollector, QrError } from '../core/qr';
@@ -32,12 +32,14 @@ import {
   broadcast,
   buildPending,
   errorCode,
+  errorIndex,
   evmOutcome,
+  txExplorerUrl,
   feeChoices,
   readSigned,
 } from './flow';
 import HomeScreen from './HomeScreen';
-import SendFormScreen, { Draft } from './SendFormScreen';
+import SendFormScreen, { Draft, emptyPay } from './SendFormScreen';
 import SendFromScreen from './SendFromScreen';
 import SentScreen from './SentScreen';
 import TxQrScreen from './TxQrScreen';
@@ -46,6 +48,10 @@ import WalletScreen from './WalletScreen';
 import LookupScreen from './LookupScreen';
 import ReceiveScreen from './ReceiveScreen';
 import { Wallet, moveWallet, readWalletQr, readWallets } from './wallets';
+import SendRecordCard from './SendRecordCard';
+import { shortGrouped } from './HomeScreen';
+import { SendRecord, addRecord, markSubmitted, readRecords, removeRecord } from './sendRecords';
+import { sameAddress } from '../core/address';
 
 const APP_NAME = 'PaperWallet Helper Online';
 
@@ -92,7 +98,9 @@ function errorText(language: Language, e: unknown): string {
   const code = errorCode(e);
   const text = t(language, `bc.err.${code}`);
   const detail = ['rejected', 'node', 'will-fail', 'network', 'server'].includes(code);
-  return detail ? `${text}\n${String((e as Error).message).slice(0, 200)}` : text;
+  const index = errorIndex(e);
+  const which = index === undefined ? text : `${t(language, 'bc.form.payN', { n: String(index + 1) })}: ${text}`;
+  return detail ? `${which}\n${String((e as Error).message).slice(0, 200)}` : which;
 }
 
 export default function BroadcasterApp() {
@@ -111,7 +119,49 @@ function BroadcasterContent() {
   const [tampered] = useState(settingsTampered);
   const nav = useNavigator<Screen>('title');
   const language: Language = settings.language ?? 'ko';
+  const [records, setRecords] = useState<SendRecord[]>(() => readRecords(stored));
+  const dropRecord = useCallback(
+    (id: string) => {
+      if (removeRecord(id)) {
+        setRecords(readRecords());
+      } else {
+        Alert.alert(t(language, 'bc.err.save'));
+      }
+    },
+    [language],
+  );
   const net: Net = useMemo(() => ({ fetcher: fetch, client: createClient() }), []);
+
+  // While the app is open, a record whose every transaction went to a node
+  // and now has a receipt is settled and removed. Nothing else is judged: a
+  // record with an unsent transaction stays until the user dismisses it.
+  const recordKey = records.map(r => r.id).join(',');
+  useEffect(() => {
+    const open = readRecords().filter(r => r.txs.every(tx => tx.submitted));
+    if (open.length === 0) {
+      return;
+    }
+    let rounds = 0;
+    let alive = true;
+    const timer = setInterval(async () => {
+      rounds++;
+      for (const r of open) {
+        try {
+          const receipts = await Promise.all(r.txs.map(tx => net.client.receipt(tx.hash)));
+          if (alive && receipts.every(x => x !== null) && readRecords().some(x => x.id === r.id)) {
+            dropRecord(r.id);
+          }
+        } catch {}
+      }
+      if (rounds >= 40) {
+        clearInterval(timer);
+      }
+    }, 4_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [dropRecord, net, recordKey]);
 
   const [book, setBook] = useState<BalanceBook>({});
   const [refreshing, setRefreshing] = useState(false);
@@ -123,6 +173,7 @@ function BroadcasterContent() {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [from, setFrom] = useState<Wallet | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [scanAt, setScanAt] = useState(0);
   const [fees, setFees] = useState<Partial<Record<Asset, FeeChoice | 'loading' | 'failed'>>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -140,38 +191,69 @@ function BroadcasterContent() {
     if (loaded?.kind !== 'evm' || txid === null) {
       return undefined;
     }
-    return () => evmOutcome(net, txid, loaded.view.gasLimit);
-  }, [net, pending, txid]);
+    return async () => {
+      const outcome = await evmOutcome(net, txid);
+      if (outcome !== 'waiting' && readRecords().some(r => r.id === txid)) {
+        dropRecord(txid);
+      }
+      return outcome;
+    };
+  }, [dropRecord, net, pending, txid]);
 
-  const save = useCallback((nextSettings: Settings, nextWallets: Wallet[]) => {
-    saveSettings(nextSettings, { wallets: nextWallets });
-    setSettings(nextSettings);
-    setWallets(nextWallets);
-  }, []);
+  // On a failed write the screen keeps the old list, so it never shows a
+  // change that will be gone after a restart.
+  const save = useCallback(
+    (nextSettings: Settings, nextWallets: Wallet[]): boolean => {
+      if (!saveSettings(nextSettings, { wallets: nextWallets })) {
+        Alert.alert(t(nextSettings.language ?? language, 'bc.err.save'));
+        return false;
+      }
+      setSettings(nextSettings);
+      setWallets(nextWallets);
+      return true;
+    },
+    [language],
+  );
 
   const current = useRef(nav.current);
   current.current = nav.current;
-  const resumed = useRef(false);
+  // The resume lock is not a screen on the stack: back, a late reply or any
+  // navigation underneath cannot take it away; only unlocking can.
+  const [relocked, setRelocked] = useState(false);
   useEffect(() => {
     const sub = AppState.addEventListener('change', state => {
       if (state === 'active' && appLock().relockNeeded() && !BEFORE_UNLOCK.includes(current.current)) {
-        resumed.current = true;
-        nav.push('lock');
+        setRelocked(true);
       }
     });
     return () => sub.remove();
-  }, [nav]);
+  }, []);
+
+  // Each wallet and asset keeps only its newest reading: a slow older reply
+  // must not overwrite a newer balance.
+  const readings = useRef<Record<string, number>>({});
+  const nextReading = (address: string, asset: Asset) => {
+    const key = `${address}/${asset}`;
+    readings.current[key] = (readings.current[key] ?? 0) + 1;
+    const mine = readings.current[key];
+    return () => readings.current[key] === mine;
+  };
 
   const loadBalances = useCallback(
     async (list: Wallet[]) => {
       const jobs = list.flatMap(w =>
         ASSETS[w.kind].map(async asset => {
+          const latest = nextReading(w.address, asset);
           setBook(b => ({ ...b, [w.address]: { ...b[w.address], [asset]: { status: 'loading' } } }));
           try {
             const held = await balanceOf(net, w, asset);
-            setBook(b => ({ ...b, [w.address]: { ...b[w.address], [asset]: balanceFrom(held) } }));
+            if (latest()) {
+              setBook(b => ({ ...b, [w.address]: { ...b[w.address], [asset]: balanceFrom(held) } }));
+            }
           } catch {
-            setBook(b => ({ ...b, [w.address]: { ...b[w.address], [asset]: { status: 'failed' } } }));
+            if (latest()) {
+              setBook(b => ({ ...b, [w.address]: { ...b[w.address], [asset]: { status: 'failed' } } }));
+            }
           }
         }),
       );
@@ -180,15 +262,20 @@ function BroadcasterContent() {
     [net],
   );
 
-  const setAssetBalance = useCallback(
-    (held: Holdings) => {
-      if (viewing !== null) {
-        const { wallet, asset } = viewing;
+  // The asset screen takes its number when its reading starts, so a slow one
+  // finishing later cannot pass for the newest.
+  const beginAssetReading = useCallback(() => {
+    if (viewing === null) {
+      return () => {};
+    }
+    const { wallet, asset } = viewing;
+    const latest = nextReading(wallet.address, asset);
+    return (held: Holdings) => {
+      if (latest()) {
         setBook(b => ({ ...b, [wallet.address]: { ...b[wallet.address], [asset]: balanceFrom(held) } }));
       }
-    },
-    [viewing],
-  );
+    };
+  }, [viewing]);
 
   const refreshAll = useCallback(() => {
     setRefreshing(true);
@@ -222,7 +309,7 @@ function BroadcasterContent() {
       }
       setFrom(wallet);
       const asset = preset ?? firstAsset(wallet);
-      setDraft({ asset, to: '', amount: '', all: false, speed: 'normal' });
+      setDraft({ asset, pays: [emptyPay], all: false, speed: 'normal' });
       if (book[wallet.address]?.[asset] === undefined) {
         loadBalances([wallet]);
       }
@@ -266,10 +353,14 @@ function BroadcasterContent() {
       const built = await buildPending(net, {
         wallet: from,
         asset: draft.asset,
-        to: draft.to,
-        amount: draft.all ? 'all' : draft.amount,
+        pays: draft.pays.map(p => ({ to: p.to, amount: draft.all ? 'all' : p.amount })),
         feeRate: typeof choice === 'object' ? choice[draft.speed] : undefined,
       });
+      // Left the form while the build was running: never show a transaction
+      // built from inputs the user is no longer looking at.
+      if (current.current !== 'sendForm') {
+        return;
+      }
       setPending(built);
       nav.push('txQr');
     } catch (e) {
@@ -319,9 +410,30 @@ function BroadcasterContent() {
     [language, nav, pending],
   );
 
+  // A reply belongs to the transaction it was sent for: once the user has
+  // moved on to another transaction, a late reply must not change the screen.
+  const signedNow = useRef(signed);
+  signedNow.current = signed;
   const onBroadcast = useCallback(async () => {
     if (signed === null) {
       return;
+    }
+    const stillThis = () => signedNow.current === signed && current.current === 'final';
+    if (signed.kind === 'evm' && pending?.loaded.kind === 'evm') {
+      const { loaded } = pending;
+      const record: SendRecord = {
+        id: signed.hash,
+        wallet: loaded.from,
+        asset: loaded.view.asset,
+        created: Date.now(),
+        txs: [{ to: loaded.view.to, amount: String(loaded.view.amount), hash: signed.hash, submitted: false }],
+      };
+      if (!addRecord(record) || !markSubmitted(record.id, 0)) {
+        setRecords(readRecords());
+        setError(t(language, 'bc.err.save'));
+        return;
+      }
+      setRecords(readRecords());
     }
     setBusy(true);
     setError(null);
@@ -332,7 +444,7 @@ function BroadcasterContent() {
         signed,
         () => setNotice(t(language, 'bc.final.slow')),
         outcome => {
-          if (current.current !== 'final') {
+          if (!stillThis()) {
             return;
           }
           setUnknown(false);
@@ -345,6 +457,9 @@ function BroadcasterContent() {
           }
         },
       );
+      if (!stillThis()) {
+        return;
+      }
       if (sent.result === 'sent') {
         setTxid(sent.txid);
         nav.reset('sent');
@@ -353,12 +468,14 @@ function BroadcasterContent() {
         setUnknown(true);
       }
     } catch (e) {
-      setNotice(null);
-      setError(errorText(language, e));
+      if (stillThis()) {
+        setNotice(null);
+        setError(errorText(language, e));
+      }
     } finally {
       setBusy(false);
     }
-  }, [language, nav, net, signed]);
+  }, [language, nav, net, pending, signed]);
 
   const screen = nav.current;
 
@@ -368,10 +485,26 @@ function BroadcasterContent() {
       { text: t(language, 'bc.qr.leaveYes'), style: 'destructive', onPress: goHome },
     ]);
   }, [goHome, language]);
+  const closeSent = useCallback(() => {
+    setPending(null);
+    setSigned(null);
+    setTxid(null);
+    goHome();
+  }, [goHome]);
   const { setBackAction } = nav;
   useEffect(() => {
-    setBackAction(screen === 'txQr' ? leaveQr : null);
-  }, [leaveQr, screen, setBackAction]);
+    setBackAction(
+      relocked
+        ? () => BackHandler.exitApp()
+        : screen === 'final' && busy
+          ? () => {}
+          : screen === 'txQr'
+            ? leaveQr
+            : screen === 'sent'
+              ? closeSent
+              : null,
+    );
+  }, [busy, closeSent, leaveQr, relocked, screen, setBackAction]);
 
   useEffect(() => {
     if (screen === 'sendForm' || screen === 'home') {
@@ -385,6 +518,10 @@ function BroadcasterContent() {
   const steps = (at: number) => (
     <StepBar steps={[t(language, 'bc.step.build'), t(language, 'bc.step.sign'), t(language, 'bc.step.send')]} at={at} />
   );
+
+  if (relocked) {
+    return <LockScreen appName={APP_NAME} language={language} onUnlocked={() => setRelocked(false)} />;
+  }
 
   switch (nav.current) {
     case 'title':
@@ -401,8 +538,9 @@ function BroadcasterContent() {
           language={language}
           onSelect={code => setSettings({ ...settings, language: code })}
           onNext={() => {
-            save({ ...settings, language }, wallets);
-            nav.reset('consent');
+            if (save({ ...settings, language }, wallets)) {
+              nav.reset('consent');
+            }
           }}
         />
       );
@@ -412,8 +550,9 @@ function BroadcasterContent() {
           appName={APP_NAME}
           language={language}
           onDone={() => {
-            save({ ...settings, language, consentVersion: CONSENT_VERSION }, wallets);
-            nav.reset('lock');
+            if (save({ ...settings, language, consentVersion: CONSENT_VERSION }, wallets)) {
+              nav.reset('lock');
+            }
           }}
         />
       );
@@ -422,14 +561,7 @@ function BroadcasterContent() {
         <LockScreen
           appName={APP_NAME}
           language={language}
-          onUnlocked={() => {
-            if (resumed.current) {
-              resumed.current = false;
-              nav.pop();
-            } else {
-              goHome();
-            }
-          }}
+          onUnlocked={goHome}
         />
       );
     case 'home':
@@ -472,6 +604,16 @@ function BroadcasterContent() {
           onSendFrom={w => startSend(w)}
           onMove={(i, step) => save(settings, moveWallet(wallets, i, step))}
           onSettings={() => nav.push('settings')}
+          notices={records.map(r => (
+            <SendRecordCard
+              key={r.id}
+              language={language}
+              record={r}
+              walletName={wallets.find(w => sameAddress(w.address, r.wallet))?.name ?? shortGrouped(r.wallet)}
+              onExplorer={hash => Linking.openURL(txExplorerUrl('BSC', hash))}
+              onDone={() => dropRecord(r.id)}
+            />
+          ))}
         />
       );
     case 'scanWallet':
@@ -522,10 +664,10 @@ function BroadcasterContent() {
           exists={wallets.some(w => w.address === candidate.address)}
           onBack={() => nav.reset('home')}
           onSave={w => {
-            const next = [...wallets, w];
-            save(settings, next);
-            nav.reset('home');
-            loadBalances([w]);
+            if (save(settings, [...wallets, w])) {
+              nav.reset('home');
+              loadBalances([w]);
+            }
           }}
         />
       );
@@ -537,18 +679,14 @@ function BroadcasterContent() {
           wallet={editing}
           onBack={nav.pop}
           onSave={edited => {
-            save(
-              settings,
-              wallets.map(w => (w.address === edited.address ? edited : w)),
-            );
-            nav.pop();
+            if (save(settings, wallets.map(w => (w.address === edited.address ? edited : w)))) {
+              nav.pop();
+            }
           }}
           onRemove={() => {
-            save(
-              settings,
-              wallets.filter(w => w.address !== editing.address),
-            );
-            nav.pop();
+            if (save(settings, wallets.filter(w => w.address !== editing.address))) {
+              nav.pop();
+            }
           }}
         />
       );
@@ -562,7 +700,7 @@ function BroadcasterContent() {
           wallet={viewing.wallet}
           asset={viewing.asset}
           balance={book[viewing.wallet.address]?.[viewing.asset]}
-          onBalance={setAssetBalance}
+          beginReading={beginAssetReading}
           onBack={nav.pop}
           onSend={() => startSend(viewing.wallet, viewing.asset)}
         />
@@ -607,7 +745,10 @@ function BroadcasterContent() {
             nav.pop();
             startSend(null);
           }}
-          onScanTo={() => nav.push('scanTo')}
+          onScanTo={index => {
+            setScanAt(index);
+            nav.push('scanTo');
+          }}
           onBuild={onBuild}
         />
       );
@@ -620,11 +761,11 @@ function BroadcasterContent() {
           above={steps(0)}
           onBack={nav.pop}
           onValue={text => {
-            const read = readWalletQr(text);
+            const read = readWalletQr(text, 'recipient');
             if (!read.ok || from === null || draft === null || read.kind !== from.kind) {
-              return t(language, read.ok || read.code !== 'private-key' ? 'bc.scanTo.err' : 'bc.addr.err.private-key');
+              return t(language, read.ok || (read.code !== 'private-key' && read.code !== 'request') ? 'bc.scanTo.err' : `bc.addr.err.${read.code}`);
             }
-            setDraft({ ...draft, to: read.address });
+            setDraft({ ...draft, pays: draft.pays.map((p, i) => (i === scanAt ? { ...p, to: read.address } : p)) });
             nav.pop();
             return null;
           }}
@@ -674,12 +815,8 @@ function BroadcasterContent() {
           loaded={pending.loaded}
           txid={txid}
           check={checkSent}
-          onClose={() => {
-            setPending(null);
-            setSigned(null);
-            setTxid(null);
-            goHome();
-          }}
+          onExplorer={() => Linking.openURL(txExplorerUrl(pending.chain, txid))}
+          onClose={closeSent}
         />
       );
     case 'settings':

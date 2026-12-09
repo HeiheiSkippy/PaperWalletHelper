@@ -5,7 +5,8 @@ export interface Spec extends TurboModule {
   // Saved settings as JSON, or "" when nothing is saved or the stored value
   // fails its Keystore check (then tampered() is true and the value is gone).
   load(): string;
-  save(json: string): void;
+  // false when the value did not reach disk.
+  save(json: string): boolean;
   tampered(): boolean;
 
   getAppVersion(): string;

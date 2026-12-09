@@ -148,6 +148,8 @@ export function readTransaction(psbt: Uint8Array): BtcTxView {
   if (fee < 0n) {
     throw new BtcPsbtError('negative-fee', 'outputs exceed inputs');
   }
+  // BASE_WEIGHT counts one byte for each count; larger counts take more.
+  weight += (varIntSize(tx.inputsLength) - 1 + varIntSize(tx.outputsLength) - 1) * 4;
   const vsize = Math.ceil(weight / 4);
   const feeRate = Number(fee) / vsize;
   if (feeRate > MAX_FEE_RATE) {
@@ -192,6 +194,10 @@ function typeOf(input: ReturnType<Transaction['getInput']>): OwnType | null {
     return null;
   }
   return type === 'pkh' || type === 'wpkh' ? type : null;
+}
+
+function varIntSize(n: number): number {
+  return n < 0xfd ? 1 : n <= 0xffff ? 3 : 5;
 }
 
 // Weight units. Base: version, locktime, input and output counts, segwit marker.

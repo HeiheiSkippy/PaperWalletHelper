@@ -63,6 +63,13 @@ function uint256(bytes: Uint8Array): bigint {
 
 class NodeError extends Error {}
 
+export type SubmitOutcome =
+  | { kind: 'accepted' }
+  | { kind: 'unknown'; message: string }
+  | { kind: 'rejected'; message: string };
+
+const ALREADY = /known|already|nonce too low/i;
+
 export function createClient(
   fetchFn: FetchLike = fetch as unknown as FetchLike,
   nodes: readonly string[] = NODES,
@@ -170,13 +177,51 @@ export function createClient(
       }
       return hash;
     },
+    // One node, one try: a node switch could hide that an earlier node took
+    // the transaction before its reply was lost. A refusal that hints the
+    // transaction or its nonce is already known stays 'unknown', not 'rejected'.
+    async submitOnce(raw: string, expectedHash: string, node = 0): Promise<SubmitOutcome> {
+      const url = nodes[node % nodes.length];
+      try {
+        if (!checked.has(url)) {
+          const chain = quantity(await post(url, 'eth_chainId', []));
+          if (chain !== CHAIN_ID) {
+            return { kind: 'rejected', message: `${url} is on chain ${chain}` };
+          }
+          checked.add(url);
+        }
+      } catch (e) {
+        // Nothing was submitted yet, so a failure here is a plain refusal.
+        return { kind: 'rejected', message: String((e as Error)?.message ?? e) };
+      }
+      let hash: unknown;
+      try {
+        hash = await post(url, 'eth_sendRawTransaction', [raw]);
+      } catch (e) {
+        if (e instanceof RpcError && e.code === 'node' && !ALREADY.test(e.message)) {
+          return { kind: 'rejected', message: e.message };
+        }
+        return { kind: 'unknown', message: String((e as Error)?.message ?? e) };
+      }
+      if (typeof hash !== 'string' || hash.toLowerCase() !== expectedHash.toLowerCase()) {
+        return { kind: 'unknown', message: 'node returned a missing or different transaction hash' };
+      }
+      return { kind: 'accepted' };
+    },
     // null until the transaction is in a block.
     async receipt(hash: string): Promise<{ ok: boolean; gasUsed: bigint } | null> {
       const reply = await call('eth_getTransactionReceipt', [hash]);
       if (reply === null) {
         return null;
       }
-      const { status, gasUsed } = (reply ?? {}) as { status?: unknown; gasUsed?: unknown };
+      const { status, gasUsed, transactionHash } = (reply ?? {}) as {
+        status?: unknown;
+        gasUsed?: unknown;
+        transactionHash?: unknown;
+      };
+      if (typeof transactionHash !== 'string' || transactionHash.toLowerCase() !== hash.toLowerCase()) {
+        throw new RpcError('reply', 'node returned a receipt for another transaction');
+      }
       if (status !== '0x0' && status !== '0x1') {
         throw new RpcError('reply', 'node returned a malformed receipt');
       }
