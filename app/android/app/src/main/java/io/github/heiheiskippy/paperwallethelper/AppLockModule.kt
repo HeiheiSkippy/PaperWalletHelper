@@ -32,12 +32,6 @@ class AppLockModule(reactContext: ReactApplicationContext) : NativeAppLockSpec(r
     activity.startActivity(intent)
   }
 
-  override fun relockNeeded(): Boolean {
-    val needed = relock
-    relock = false
-    return needed
-  }
-
   override fun unlock(title: String, promise: Promise) {
     val activity = currentActivity as? FragmentActivity
     if (activity == null) {
@@ -46,37 +40,50 @@ class AppLockModule(reactContext: ReactApplicationContext) : NativeAppLockSpec(r
     }
 
     activity.runOnUiThread {
-      val prompt =
-        BiometricPrompt(
-          activity,
-          ContextCompat.getMainExecutor(activity),
-          object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-              prompting = false
-              promise.resolve(null)
-            }
+      val token = Any()
+      if (!PromptSlot.take(token, activity)) {
+        promise.reject(ERR_FAILED, "another prompt is open")
+        return@runOnUiThread
+      }
+      try {
+        val prompt =
+          BiometricPrompt(
+            activity,
+            ContextCompat.getMainExecutor(activity),
+            object : BiometricPrompt.AuthenticationCallback() {
+              override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                prompting = false
+                PromptSlot.free(token)
+                promise.resolve(null)
+              }
 
-            override fun onAuthenticationError(code: Int, message: CharSequence) {
-              prompting = false
-              val cancelled =
-                code == BiometricPrompt.ERROR_USER_CANCELED ||
-                  code == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
-                  code == BiometricPrompt.ERROR_CANCELED
-              promise.reject(if (cancelled) ERR_CANCELLED else ERR_FAILED, message.toString())
-            }
+              override fun onAuthenticationError(code: Int, message: CharSequence) {
+                prompting = false
+                PromptSlot.free(token)
+                val cancelled =
+                  code == BiometricPrompt.ERROR_USER_CANCELED ||
+                    code == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                    code == BiometricPrompt.ERROR_CANCELED
+                promise.reject(if (cancelled) ERR_CANCELLED else ERR_FAILED, message.toString())
+              }
 
-            override fun onAuthenticationFailed() = Unit
-          },
-        )
+              override fun onAuthenticationFailed() = Unit
+            },
+          )
 
-      val info =
-        BiometricPrompt.PromptInfo.Builder()
-          .setTitle(title)
-          .setAllowedAuthenticators(authenticators())
-          .build()
+        val info =
+          BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setAllowedAuthenticators(authenticators())
+            .build()
 
-      prompting = true
-      prompt.authenticate(info)
+        prompting = true
+        prompt.authenticate(info)
+      } catch (e: Exception) {
+        prompting = false
+        PromptSlot.free(token)
+        promise.reject(ERR_FAILED, e.javaClass.simpleName)
+      }
     }
   }
 
@@ -97,9 +104,6 @@ class AppLockModule(reactContext: ReactApplicationContext) : NativeAppLockSpec(r
     // Before Android 11 the device PIN is asked in a separate system
     // activity, which stops ours; MainActivity must not exit for that.
     @Volatile var prompting = false
-
-    // Set when the online app went to the background; read once by JS.
-    @Volatile var relock = false
 
     private const val ERR_CANCELLED = "cancelled"
     private const val ERR_FAILED = "failed"

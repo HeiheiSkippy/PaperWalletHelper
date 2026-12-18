@@ -27,18 +27,27 @@ class MainActivity : ReactActivity() {
     super.onCreate(savedInstanceState)
   }
 
+  override fun onStart() {
+    super.onStart()
+    if (BuildConfig.FLAVOR == "broadcaster" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      CollectStore.foreground(this)
+    }
+  }
+
   // A private key read from a QR must not outlive the screen it was read on.
-  // The online app holds no keys and keeps its unsigned transaction, so it
-  // only locks again.
+  // The online app holds no keys and keeps its unsigned transaction and the
+  // screen it was on; only the collect sets are closed.
   override fun onStop() {
     super.onStop()
 
-    if (isChangingConfigurations || AppLockModule.prompting) return
-
     if (BuildConfig.FLAVOR != "signer") {
-      AppLockModule.relock = true
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        CollectStore.background()
+      }
       return
     }
+    if (isChangingConfigurations || AppLockModule.prompting) return
+
     finishAndRemoveTask()
     exitProcess(0)
   }

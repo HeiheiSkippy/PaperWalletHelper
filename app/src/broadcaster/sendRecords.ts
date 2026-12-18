@@ -3,7 +3,8 @@ import { loadStored, saveStoredKey } from '../settings';
 // A BSC send that has not been seen through to the end. Only facts the app
 // knew are kept: what it meant to send and which transactions it handed to a
 // node. Signed transactions are not kept.
-export type SendRecordTx = { to: string; amount: string; hash: string; submitted: boolean };
+// result: what a receipt said, kept so the user sees it before the record goes.
+export type SendRecordTx = { to: string; amount: string; hash: string; submitted: boolean; result?: 'ok' | 'failed' };
 
 export type SendRecord = {
   id: string;
@@ -22,7 +23,8 @@ function isTx(v: unknown): v is SendRecordTx {
     typeof t.to === 'string' &&
     typeof t.amount === 'string' &&
     typeof t.hash === 'string' &&
-    typeof t.submitted === 'boolean'
+    typeof t.submitted === 'boolean' &&
+    (t.result === undefined || t.result === 'ok' || t.result === 'failed')
   );
 }
 
@@ -61,6 +63,16 @@ export function markSubmitted(id: string, index: number): boolean {
     ),
   );
 }
+
+export function markResult(id: string, index: number, ok: boolean): boolean {
+  return write(
+    readRecords().map(r =>
+      r.id !== id ? r : { ...r, txs: r.txs.map((t, i) => (i === index ? { ...t, result: ok ? 'ok' : 'failed' } : t)) },
+    ),
+  );
+}
+
+export const hasResult = (r: SendRecord) => r.txs.every(tx => tx.result !== undefined);
 
 // Dismissing removes the notice only; it says nothing about the transactions.
 export function removeRecord(id: string): boolean {

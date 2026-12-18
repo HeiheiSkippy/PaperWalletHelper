@@ -18,6 +18,7 @@ type Props = {
   onRefresh: () => void;
   expanded: ReadonlySet<string>;
   onLookup: () => void;
+  onCollect: () => void;
   onToggle: (wallet: Wallet) => void;
   onReload: (wallet: Wallet) => void;
   onEdit: (wallet: Wallet) => void;
@@ -47,6 +48,7 @@ const HomeScreen: React.FC<Props> = ({
   onRefresh,
   expanded,
   onLookup,
+  onCollect,
   onToggle,
   onReload,
   onEdit,
@@ -101,6 +103,7 @@ const HomeScreen: React.FC<Props> = ({
           disabled={reordering}
           style={styles.cta}
         />
+        <Button label={t(language, 'mc.title')} kind="outline" onPress={onCollect} disabled={reordering} style={styles.collect} />
 
         {notices}
 
@@ -312,6 +315,7 @@ const styles = StyleSheet.create({
   action: { flex: 1, minHeight: 44 },
   pressed: { opacity: 0.7 },
   cta: { minHeight: 56, marginTop: Theme.space.sm },
+  collect: { minHeight: 56, marginTop: -Theme.space.xs },
 });
 
 export default HomeScreen;

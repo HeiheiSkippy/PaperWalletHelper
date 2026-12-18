@@ -9,7 +9,7 @@ export function shortAddress(address: string): string {
 type ButtonProps = {
   label: string;
   onPress: () => void;
-  kind?: 'primary' | 'plain' | 'danger';
+  kind?: 'primary' | 'plain' | 'danger' | 'outline';
   disabled?: boolean;
   style?: ViewStyle;
 };
@@ -26,6 +26,7 @@ export const Button: React.FC<ButtonProps> = ({
       styles.button,
       kind === 'primary' && styles.primary,
       kind === 'danger' && styles.danger,
+      kind === 'outline' && styles.outline,
       disabled && styles.off,
       pressed && styles.pressed,
       style,
@@ -38,6 +39,7 @@ export const Button: React.FC<ButtonProps> = ({
         styles.buttonText,
         kind === 'primary' && styles.primaryText,
         kind === 'danger' && styles.dangerText,
+        kind === 'outline' && styles.outlineText,
         disabled && styles.offText,
       ]}>
       {label}
@@ -92,11 +94,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  buttonText: { color: Theme.colors.text, fontSize: 15, fontWeight: '600' },
+  buttonText: { color: Theme.colors.text, fontSize: 15, fontWeight: '600', textAlign: 'center' },
   primary: { backgroundColor: Theme.colors.primary, borderColor: Theme.colors.primary },
   primaryText: { color: Theme.colors.onPrimary, fontWeight: '700' },
   danger: { backgroundColor: Theme.colors.danger, borderColor: Theme.colors.danger },
   dangerText: { color: '#FFFFFF', fontWeight: '700' },
+  outline: { backgroundColor: Theme.colors.primaryBg, borderColor: Theme.colors.primary, borderWidth: 1.5 },
+  outlineText: { color: Theme.colors.primary, fontWeight: '700' },
   off: { backgroundColor: Theme.colors.disabled, borderColor: Theme.colors.disabled },
   offText: { color: Theme.colors.disabledText },
   pressed: { opacity: 0.7 },

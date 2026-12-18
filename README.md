@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md)
 
-> Latest version: Offline app **1.2.0**, Online app **1.3.0**. See the [release](https://github.com/HeiheiSkippy/PaperWalletHelper/releases/tag/v1.3.0) for what changed.
+> Latest version: Offline app and Online app **2.0.0**. See the [release](https://github.com/HeiheiSkippy/PaperWalletHelper/releases/tag/v2.0.0) for what changed.
 
 A pair of Android apps for using BTC/BMB and EVM (BSC) paper wallets in an air-gapped setup. The Offline app
 (PaperWallet Helper Offline) runs on a device with every external connection cut off and signs transactions with
@@ -25,12 +25,22 @@ This is an unofficial tool built by an individual and has not had a security aud
   cannot be used this way because MobickOne does not accept them for registration.
 - Before signing, the Offline app checks the transaction as follows.
   - BTC/BMB: every input must be a UTXO of the sending address, change must go back to the sending address, the
-    fee rate must be under the limit, and the sighash type must be SIGHASH_ALL.
-  - BSC: only BNB transfers and WBMB, MOVN, or USDT transfers are signed, with a gas price cap (3 gwei) and an
-    allowed gas limit range.
+    fee rate must be under the limit, and the sighash type must be SIGHASH_ALL. A transaction with more than one
+    output to the same recipient address is not signed.
+  - BSC: only BNB transfers, WBMB, MOVN, or USDT transfers, and MOVN collection transactions are signed, with a gas
+    price cap (3 gwei) and an allowed gas limit range. MOVN collection transactions are signed only when the
+    approval or transfer goes to the collection wallet, and a gas top-up only when it goes from the collection wallet
+    to a 10MO wallet and stays within a fixed amount.
+- When the transaction details are longer than one screen, the Offline app lets you sign only after scrolling to the end.
 - Before creating a BSC transaction, the Online app asks the node to simulate it and does not create it if the
   node reports that it would fail. After broadcasting, it shows whether the transaction was included in a block.
-- Both apps ask for the device's screen lock each time they are opened, keeping others out.
+- With Collect MOVN in the Online app, you can gather the MOVN of several 10MO wallets into one collection wallet.
+  Once each 10MO wallet has approved the collection wallet to use its MOVN, every later collection is signed with
+  the collection wallet's private key QR alone. The approval has no limit, so if the collection wallet's private key
+  leaks, the MOVN of the approved 10MO wallets can be moved as well. Approvals can be revoked in the Online app.
+- The Offline app asks for the device's screen lock each time it is opened, and the Online app when it starts,
+  keeping others out. When collection groups are saved, Collect MOVN in the Online app asks you to authenticate once
+  more on the way in, and the group list is stored encrypted with a key tied to screen lock authentication.
 - Screenshots and screen recording are blocked, and touches are ignored while another app is drawing over the
   screen.
 
@@ -79,8 +89,11 @@ The code that handles private keys and checks transactions is in these files.
 | `app/src/core/chain.ts` | Chain ID, token contract addresses, gas price cap |
 | `app/src/core/qr.ts` | QR format between the two apps (BC-UR); reading MobickOne sign requests (eth-sign-request) and answering with eth-signature |
 | `app/src/core/cbor.ts` | CBOR decoding for MobickOne sign requests |
+| `app/src/core/collect/bundle.ts` | Deciding which MOVN collection transactions may be signed (approval, transfer, revoking an approval, gas top-up) |
+| `app/src/core/collect/signSession.ts` | MOVN collection signing: scans the needed private key QRs one by one and signs, with each key, only that wallet's transactions |
 | `app/android/app/src/signer/AndroidManifest.xml` | Removing the Offline app's network permissions |
 | `app/android/app/src/main/java/io/github/heiheiskippy/paperwallethelper/MainActivity.kt` | Screenshot blocking, rejecting touches on an obscured screen, closing the Offline app when it leaves the screen |
+| `app/android/app/src/main/java/io/github/heiheiskippy/paperwallethelper/CollectStore.kt` | Encrypted storage of the collection group list |
 
 ## Building from source
 
@@ -114,8 +127,9 @@ will not be byte-for-byte identical to the official ones.
 
 The official APKs are built in the same container. Check out the commit listed in the release
 (`git checkout <commit hash>`) and run the commands above unchanged; the APKs you get should differ from the official
-ones only in their signatures. The `Dockerfile` does not yet pin the exact versions of the Ubuntu packages and some
-Android components, so a rebuild done much later may differ slightly; the next version will pin these too. The build path ends up in the native libraries, so keep the path inside the container
+ones only in their signatures. Ubuntu packages come from a dated Ubuntu snapshot archive, and
+Android components and libraries are checked against the hashes in the `Dockerfile` and
+`app/android/gradle/verification-metadata.xml`; if a downloaded file differs, the build stops. The build path ends up in the native libraries, so keep the path inside the container
 (`/work/PaperWalletHelper`) as it is.
 
 Compare the archive entries while skipping the signature files (`META-INF/MANIFEST.MF`, `META-INF/*.SF`, `*.RSA`,

@@ -10,6 +10,9 @@ type Props = {
   onMenu?: () => void;
   menuLabel?: string;
   menuGlyph?: string;
+  menuColor?: string;
+  onMore?: () => void; // a second button, ⋮, after the first
+  moreLabel?: string;
 };
 
 const ScreenHeader: React.FC<Props> = ({
@@ -19,6 +22,9 @@ const ScreenHeader: React.FC<Props> = ({
   onMenu,
   menuLabel,
   menuGlyph = '⋮',
+  menuColor,
+  onMore,
+  moreLabel,
 }) => {
   const insets = useSafeAreaInsets();
 
@@ -47,7 +53,13 @@ const ScreenHeader: React.FC<Props> = ({
             accessibilityRole="button"
             accessibilityLabel={menuLabel}
             onPress={onMenu}>
-            <Text style={styles.glyph}>{menuGlyph}</Text>
+            <Text style={[styles.glyph, menuColor !== undefined && { color: menuColor }]}>{menuGlyph}</Text>
+          </Pressable>
+        )}
+
+        {onMore !== undefined && (
+          <Pressable style={styles.menuButton} hitSlop={Theme.space.sm} accessibilityRole="button" accessibilityLabel={moreLabel} onPress={onMore}>
+            <Text style={styles.glyph}>⋮</Text>
           </Pressable>
         )}
       </View>

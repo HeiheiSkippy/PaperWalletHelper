@@ -54,18 +54,21 @@ export function readPrivateKeyQr(text: string): Uint8Array {
   }
 
   const key = new Uint8Array(32);
-  for (let i = 0; i < 32; i++) {
-    const hi = nibble(text.charCodeAt(start + i * 2));
-    const lo = nibble(text.charCodeAt(start + i * 2 + 1));
-    if (hi < 0 || lo < 0) {
-      wipe(key);
-      throw new KeyError('format', 'not a private key');
+  try {
+    for (let i = 0; i < 32; i++) {
+      const hi = nibble(text.charCodeAt(start + i * 2));
+      const lo = nibble(text.charCodeAt(start + i * 2 + 1));
+      if (hi < 0 || lo < 0) {
+        throw new KeyError('format', 'not a private key');
+      }
+      key[i] = hi * 16 + lo;
     }
-    key[i] = hi * 16 + lo;
-  }
-  if (!addr.isValidPrivateKey(key)) {
+    if (!addr.isValidPrivateKey(key)) {
+      throw new KeyError('range', 'private key out of range');
+    }
+  } catch (e) {
     wipe(key);
-    throw new KeyError('range', 'private key out of range');
+    throw e;
   }
   return key;
 }

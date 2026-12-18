@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, BackHandler, Linking, StatusBar } from 'react-native';
+import { Alert, AppState, Linking, StatusBar } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import StepBar from '../components/StepBar';
+import { createNodes } from '../core/collect/nodes';
 import { QrCollector, QrError } from '../core/qr';
 import { createClient } from '../core/rpc';
 import { ThirdParty, licenseText } from '../licenses';
@@ -15,11 +16,13 @@ import ScanScreen from '../screens/ScanScreen';
 import SettingsScreen from '../screens/SettingsScreen';
 import TitleScreen from '../screens/TitleScreen';
 import { CONSENT_VERSION, Settings, loadStored, readSettings, saveSettings, settingsTampered } from '../settings';
-import { appLock } from '../specs/NativeAppLock';
+import { collectStore } from '../specs/NativeCollectStore';
 import { settingsStore } from '../specs/NativeSettingsStore';
 import { Language, t } from '../strings';
 import { BalanceBook, balanceFrom } from './Balances';
 import { Holdings } from '../core/btc/mempool';
+import CollectFlow from './collect/CollectFlow';
+import { CollectDesk } from './collect/desk';
 import FinalScreen from './FinalScreen';
 import {
   ASSETS,
@@ -48,9 +51,9 @@ import WalletScreen from './WalletScreen';
 import LookupScreen from './LookupScreen';
 import ReceiveScreen from './ReceiveScreen';
 import { Wallet, moveWallet, readWalletQr, readWallets } from './wallets';
-import SendRecordCard from './SendRecordCard';
+import SendRecordDialog, { RecordLine } from './SendRecordDialog';
 import { shortGrouped } from './HomeScreen';
-import { SendRecord, addRecord, markSubmitted, readRecords, removeRecord } from './sendRecords';
+import { SendRecord, addRecord, hasResult, markResult, markSubmitted, readRecords, removeRecord } from './sendRecords';
 import { sameAddress } from '../core/address';
 
 const APP_NAME = 'PaperWallet Helper Online';
@@ -61,6 +64,7 @@ type Screen =
   | 'consent'
   | 'lock'
   | 'home'
+  | 'collect'
   | 'scanWallet'
   | 'lookup'
   | 'addWallet'
@@ -80,8 +84,6 @@ type Screen =
   | 'consentReview'
   | 'licenses'
   | 'licenseText';
-
-const BEFORE_UNLOCK: Screen[] = ['title', 'language', 'consent', 'lock'];
 
 function firstScreen(settings: Settings): Screen {
   if (settings.language === null) {
@@ -130,14 +132,49 @@ function BroadcasterContent() {
     },
     [language],
   );
+  const [recordOpen, setRecordOpen] = useState(false);
+  // Removes what is still there of the ticked records and of those whose
+  // result was shown; one that could not be removed stays and is said once.
+  const closeRecords = useCallback(
+    (ticked: string[]) => {
+      const left = readRecords().map(r => r.id);
+      const failed = ticked.filter(id => left.includes(id) && !removeRecord(id));
+      setRecords(readRecords());
+      setRecordOpen(false);
+      if (failed.length > 0) {
+        Alert.alert(t(language, 'bc.err.save'));
+      }
+    },
+    [language],
+  );
+  useEffect(() => {
+    if (records.length === 0) {
+      setRecordOpen(false);
+    }
+  }, [records.length]);
   const net: Net = useMemo(() => ({ fetcher: fetch, client: createClient() }), []);
 
-  // While the app is open, a record whose every transaction went to a node
-  // and now has a receipt is settled and removed. Nothing else is judged: a
-  // record with an unsent transaction stays until the user dismisses it.
+  // Kept for as long as the app runs: a run goes on being looked up while
+  // other screens are open.
+  const [desk] = useState(() => new CollectDesk({ nodes: createNodes(), store: collectStore }));
+  const bnbOf = useCallback((address: string) => net.client.bnbBalance(address), [net]);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        desk.foreground(t(language, 'mc.prompt.open'));
+      } else {
+        desk.background();
+      }
+    });
+    return () => sub.remove();
+  }, [desk, language]);
+
+  // While the app is open, what a receipt says is written into the record; the
+  // record stays until the user has seen it in the dialog. Nothing else is
+  // judged: a record with an unsent transaction stays until the user ticks it.
   const recordKey = records.map(r => r.id).join(',');
   useEffect(() => {
-    const open = readRecords().filter(r => r.txs.every(tx => tx.submitted));
+    const open = readRecords().filter(r => r.txs.every(tx => tx.submitted) && !hasResult(r));
     if (open.length === 0) {
       return;
     }
@@ -147,9 +184,25 @@ function BroadcasterContent() {
       rounds++;
       for (const r of open) {
         try {
+          const before = readRecords().find(x => x.id === r.id);
+          if (before === undefined || hasResult(before)) {
+            continue;
+          }
           const receipts = await Promise.all(r.txs.map(tx => net.client.receipt(tx.hash)));
-          if (alive && receipts.every(x => x !== null) && readRecords().some(x => x.id === r.id)) {
-            dropRecord(r.id);
+          const now = readRecords().find(x => x.id === r.id);
+          if (!alive || now === undefined) {
+            continue;
+          }
+          // A failed write is tried again next round, without an alert each time.
+          // The list is read again either way: a write can land and still fail
+          // its read-back.
+          receipts.forEach((x, i) => {
+            if (x !== null && now.txs[i].result === undefined) {
+              markResult(r.id, i, x.ok);
+            }
+          });
+          if (receipts.some(x => x !== null)) {
+            setRecords(readRecords());
           }
         } catch {}
       }
@@ -161,7 +214,7 @@ function BroadcasterContent() {
       alive = false;
       clearInterval(timer);
     };
-  }, [dropRecord, net, recordKey]);
+  }, [net, recordKey]);
 
   const [book, setBook] = useState<BalanceBook>({});
   const [refreshing, setRefreshing] = useState(false);
@@ -193,12 +246,15 @@ function BroadcasterContent() {
     }
     return async () => {
       const outcome = await evmOutcome(net, txid);
+      // Kept until the screen that shows it is closed: the user may leave
+      // before the outcome comes.
       if (outcome !== 'waiting' && readRecords().some(r => r.id === txid)) {
-        dropRecord(txid);
+        markResult(txid, 0, outcome === 'ok');
+        setRecords(readRecords());
       }
       return outcome;
     };
-  }, [dropRecord, net, pending, txid]);
+  }, [net, pending, txid]);
 
   // On a failed write the screen keeps the old list, so it never shows a
   // change that will be gone after a restart.
@@ -217,18 +273,6 @@ function BroadcasterContent() {
 
   const current = useRef(nav.current);
   current.current = nav.current;
-  // The resume lock is not a screen on the stack: back, a late reply or any
-  // navigation underneath cannot take it away; only unlocking can.
-  const [relocked, setRelocked] = useState(false);
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', state => {
-      if (state === 'active' && appLock().relockNeeded() && !BEFORE_UNLOCK.includes(current.current)) {
-        setRelocked(true);
-      }
-    });
-    return () => sub.remove();
-  }, []);
-
   // Each wallet and asset keeps only its newest reading: a slow older reply
   // must not overwrite a newer balance.
   const readings = useRef<Record<string, number>>({});
@@ -485,26 +529,33 @@ function BroadcasterContent() {
       { text: t(language, 'bc.qr.leaveYes'), style: 'destructive', onPress: goHome },
     ]);
   }, [goHome, language]);
-  const closeSent = useCallback(() => {
-    setPending(null);
-    setSigned(null);
-    setTxid(null);
-    goHome();
-  }, [goHome]);
+  const closeSent = useCallback(
+    (shown: boolean) => {
+      if (shown && txid !== null && readRecords().some(r => r.id === txid)) {
+        dropRecord(txid);
+      }
+      setPending(null);
+      setSigned(null);
+      setTxid(null);
+      goHome();
+    },
+    [dropRecord, goHome, txid],
+  );
   const { setBackAction } = nav;
   useEffect(() => {
+    if (screen === 'collect') {
+      return; // the collect screens set their own
+    }
     setBackAction(
-      relocked
-        ? () => BackHandler.exitApp()
-        : screen === 'final' && busy
-          ? () => {}
-          : screen === 'txQr'
-            ? leaveQr
-            : screen === 'sent'
-              ? closeSent
-              : null,
+      screen === 'final' && busy
+        ? () => {}
+        : screen === 'txQr'
+          ? leaveQr
+          : screen === 'sent'
+            ? () => closeSent(false) // the record stays and shows in the dialog
+            : null,
     );
-  }, [busy, closeSent, leaveQr, relocked, screen, setBackAction]);
+  }, [busy, closeSent, leaveQr, screen, setBackAction]);
 
   useEffect(() => {
     if (screen === 'sendForm' || screen === 'home') {
@@ -518,10 +569,6 @@ function BroadcasterContent() {
   const steps = (at: number) => (
     <StepBar steps={[t(language, 'bc.step.build'), t(language, 'bc.step.sign'), t(language, 'bc.step.send')]} at={at} />
   );
-
-  if (relocked) {
-    return <LockScreen appName={APP_NAME} language={language} onUnlocked={() => setRelocked(false)} />;
-  }
 
   switch (nav.current) {
     case 'title':
@@ -561,7 +608,10 @@ function BroadcasterContent() {
         <LockScreen
           appName={APP_NAME}
           language={language}
-          onUnlocked={goHome}
+          onUnlocked={() => {
+            setRecordOpen(readRecords().length > 0);
+            goHome();
+          }}
         />
       );
     case 'home':
@@ -575,6 +625,7 @@ function BroadcasterContent() {
           onRefresh={refreshAll}
           expanded={expanded}
           onLookup={() => nav.push('scanWallet')}
+          onCollect={() => nav.push('collect')}
           onToggle={w => {
             const opening = !expanded.has(w.address);
             setExpanded(was => {
@@ -604,16 +655,35 @@ function BroadcasterContent() {
           onSendFrom={w => startSend(w)}
           onMove={(i, step) => save(settings, moveWallet(wallets, i, step))}
           onSettings={() => nav.push('settings')}
-          notices={records.map(r => (
-            <SendRecordCard
-              key={r.id}
-              language={language}
-              record={r}
-              walletName={wallets.find(w => sameAddress(w.address, r.wallet))?.name ?? shortGrouped(r.wallet)}
-              onExplorer={hash => Linking.openURL(txExplorerUrl('BSC', hash))}
-              onDone={() => dropRecord(r.id)}
-            />
-          ))}
+          notices={
+            records.length > 0 && (
+              <>
+                <RecordLine language={language} count={records.length} onPress={() => setRecordOpen(true)} />
+                {recordOpen && (
+                  <SendRecordDialog
+                    language={language}
+                    records={records}
+                    nameOf={r => wallets.find(w => sameAddress(w.address, r.wallet))?.name ?? shortGrouped(r.wallet)}
+                    onExplorer={hash => Linking.openURL(txExplorerUrl('BSC', hash))}
+                    onClose={closeRecords}
+                    onDismiss={() => setRecordOpen(false)}
+                  />
+                )}
+              </>
+            )
+          }
+        />
+      );
+    case 'collect':
+      return (
+        <CollectFlow
+          language={language}
+          desk={desk}
+          bnbOf={bnbOf}
+          onHome={goHome}
+          onBackAction={setBackAction}
+          onTx={hash => Linking.openURL(txExplorerUrl('BSC', hash))}
+          onAddress={address => Linking.openURL(`https://bscscan.com/address/${address}`)}
         />
       );
     case 'scanWallet':
@@ -729,6 +799,7 @@ function BroadcasterContent() {
           fees={fees[draft.asset] ?? 'loading'}
           busy={busy}
           error={error}
+          unsettled={records.some(r => sameAddress(r.wallet, from.address) && r.asset === draft.asset)}
           steps={steps(0)}
           onDraft={next => {
             if (next.asset !== draft.asset) {

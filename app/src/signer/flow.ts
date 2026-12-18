@@ -5,7 +5,10 @@ import { EvmError, readSend } from '../core/evm/send';
 import { signSend } from '../core/evm/sign';
 import { sameAddress } from '../core/address';
 import { KeyError, addressOfKey, readPrivateKeyQr, wipe as wipeKey } from '../core/key';
-import { QrPayload, evmTxHash, qrParts } from '../core/qr';
+import { CollectBundle, QrPayload, evmTxHash, qrParts } from '../core/qr';
+import { BundleError } from '../core/collect/bundle';
+import { Refusal, explainRefusal } from '../core/collect/explain';
+import { SignedBatch, SigningSession, startSigning } from '../core/collect/signSession';
 import { CHAIN_ID } from '../core/chain';
 import { Loaded } from '../tx';
 
@@ -145,4 +148,86 @@ export function signLoaded(loaded: Loaded, keyText: string): SignResult {
     }
     throw e;
   }
+}
+
+// MOVN collection: a batch QR opens a signing session that
+// takes several keys; a batch outside the allow table opens nothing.
+export type CollectLoad = { ok: true; session: SigningSession } | { ok: false; refusal: Refusal };
+
+export function loadCollect(bundle: CollectBundle): CollectLoad {
+  try {
+    return { ok: true, session: startSigning(bundle) };
+  } catch (e) {
+    if (e instanceof BundleError) {
+      return { ok: false, refusal: explainRefusal(bundle, e) };
+    }
+    throw e;
+  }
+}
+
+// One key QR read into the session. The text is read into key bytes here and
+// goes no further; the session wipes the bytes.
+export type CollectKeyStep =
+  | { kind: 'more'; address: string }
+  // Every key is in; finishKeys gives the result.
+  | { kind: 'last' }
+  // left: the numbers, from 1, of the wallets left unsigned.
+  | { kind: 'done'; parts: string[]; count: number; left: number[] }
+  | { kind: 'refused'; code: string; address?: string }
+  | { kind: 'ended'; code: string };
+
+export function readCollectKey(session: SigningSession, keyText: string): CollectKeyStep {
+  if (session.ended()) {
+    return { kind: 'ended', code: 'collect.key.ended' };
+  }
+  if (MNEMONIC.test(keyText) || SEED_QR.test(keyText)) {
+    return { kind: 'refused', code: 'key.mnemonic' };
+  }
+  let key: Uint8Array;
+  try {
+    key = WIF_KEY.test(keyText) ? readWifQr(keyText) : readPrivateKeyQr(keyText);
+  } catch (e) {
+    if (e instanceof KeyError || e instanceof BtcKeyError) {
+      return { kind: 'refused', code: `key.${e.code}` };
+    }
+    throw e;
+  }
+  const r = session.addKey(key);
+  if (!r.ok) {
+    if (r.code === 'ended' || r.code === 'failed') {
+      return { kind: 'ended', code: `collect.key.${r.code}` };
+    }
+    if (r.code === 'already') {
+      return { kind: 'refused', code: 'collect.key.already', address: r.address };
+    }
+    return { kind: 'refused', code: r.code === 'bad-key' ? 'key.range' : `collect.key.${r.code}` };
+  }
+  return session.needs().some(n => !n.done) ? { kind: 'more', address: r.address } : { kind: 'last' };
+}
+
+// Apart from the last key because it checks every signature again, which takes
+// seconds on an old phone: the screen says so first.
+export function finishKeys(session: SigningSession): CollectKeyStep {
+  const signed = session.result();
+  return signed ? doneStep(signed, []) : { kind: 'ended', code: 'collect.key.failed' };
+}
+
+function doneStep(signed: SignedBatch, left: number[]): CollectKeyStep {
+  return {
+    kind: 'done',
+    parts: qrParts({ kind: 'evm-sigs', ...signed }),
+    count: signed.signatures.filter(s => s !== null).length,
+    left,
+  };
+}
+
+// The user goes on without the wallets the question named. null: they are not
+// the ones still unread, and nothing changed.
+export function finishWithout(session: SigningSession, wallets: string[]): CollectKeyStep | null {
+  const signed = session.resultWithout(wallets);
+  if (signed) {
+    const left = session.view.wallets.flatMap((w, i) => (wallets.some(a => sameAddress(a, w)) ? [i + 1] : []));
+    return doneStep(signed, left);
+  }
+  return session.ended() ? { kind: 'ended', code: 'collect.key.failed' } : null;
 }

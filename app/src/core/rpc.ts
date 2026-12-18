@@ -5,10 +5,11 @@ import { CHAIN_ID } from './chain';
 const erc20 = createContract(ERC20);
 
 // BNB Chain public endpoints. Not user-configurable.
+// Each must resolve to a different frontend: bsc-dataseed1..4.binance.org share one.
 export const NODES: readonly string[] = [
   'https://bsc-dataseed.bnbchain.org',
   'https://bsc-dataseed1.binance.org',
-  'https://bsc-dataseed2.binance.org',
+  'https://bsc-dataseed1.defibit.io',
 ];
 
 export type RpcErrorCode = 'unreachable' | 'wrong-chain' | 'node' | 'reply';

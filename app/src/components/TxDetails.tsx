@@ -67,19 +67,37 @@ const BtcDetails: React.FC<{
   const { view } = loaded;
   const unit = view.chain ?? t(language, 'tx.chainUnknown');
   const amount = (sats: bigint) => `${formatAmount(sats, 8)} ${unit}`;
+  const payments = view.outputs.filter(o => !o.change);
+  // One payment leads the page itself; any other count gets a summary first so
+  // a payment further down cannot go unnoticed.
+  const many = payments.length !== 1;
   return (
     <>
       <ChainBadge chain={view.chain} name={unit} note={chainNote ? t(language, 'tx.chainNote') : undefined} />
-      {view.outputs
-        .filter(o => !o.change)
-        .map(o => (
-          <Section key={o.index} main>
-            <Caption>{t(language, 'tx.amount')}</Caption>
-            <Amount symbols={chainSymbols(view.chain)} text={amount(o.amount)} />
-            <Caption>{t(language, 'tx.to')}</Caption>
-            <Address value={o.address ?? '-'} />
-          </Section>
-        ))}
+      {many && (
+        <View style={styles.summary}>
+          <Text style={styles.summaryTitle}>
+            {payments.length === 0
+              ? t(language, 'tx.noRecipient')
+              : t(language, 'tx.recipients', { n: String(payments.length) })}
+          </Text>
+          {payments.length === 0 ? (
+            <Text style={styles.summaryNote}>{t(language, 'tx.allBack')}</Text>
+          ) : (
+            <Line label={t(language, 'tx.sendTotal')} value={amount(view.sendTotal)} />
+          )}
+          <Line label={t(language, 'tx.fee')} value={`${amount(view.fee)} (${view.feeRate.toFixed(1)} sat/vB)`} />
+        </View>
+      )}
+      {payments.map((o, i) => (
+        <Section key={o.index} main>
+          {many && <Text style={styles.number}>{t(language, 'tx.recipientN', { n: String(i + 1) })}</Text>}
+          <Caption>{t(language, 'tx.amount')}</Caption>
+          <Amount symbols={chainSymbols(view.chain)} text={amount(o.amount)} />
+          <Caption>{t(language, 'tx.to')}</Caption>
+          <Address value={o.address ?? '-'} />
+        </Section>
+      ))}
       <Section>
         <Caption>{t(language, 'tx.from')}</Caption>
         <Address value={view.from ?? '-'} dim />
@@ -162,6 +180,17 @@ const styles = StyleSheet.create({
     backgroundColor: Theme.colors.surface,
   },
   sectionMain: { borderColor: Theme.colors.primary, gap: Theme.space.sm },
+  summary: {
+    padding: Theme.space.md,
+    gap: Theme.space.xs,
+    borderRadius: Theme.radius.md,
+    borderWidth: 1.5,
+    borderColor: Theme.colors.primary,
+    backgroundColor: Theme.colors.primaryBg,
+  },
+  summaryTitle: { color: Theme.colors.primary, fontSize: 22, fontWeight: '800' },
+  summaryNote: { color: Theme.colors.textMuted, fontSize: 14, lineHeight: 21 },
+  number: { color: Theme.colors.primary, fontSize: 13, fontWeight: '800' },
   caption: { color: Theme.colors.textMuted, fontSize: 12, fontWeight: '600', letterSpacing: 0.5 },
   amount: { flexShrink: 1, color: Theme.colors.primary, fontSize: 28, fontWeight: '800' },
   address: { color: Theme.colors.text, fontSize: 17, lineHeight: 26, fontFamily: 'monospace', fontWeight: '700' },

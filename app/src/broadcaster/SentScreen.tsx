@@ -18,7 +18,8 @@ type Props = {
   // Only EVM sends can fail after broadcast; BTC and BMB pass nothing.
   check?: () => Promise<Outcome>;
   onExplorer: () => void;
-  onClose: () => void;
+  // shown: an outcome from check() was on the screen when it was closed.
+  onClose: (shown: boolean) => void;
 };
 
 type Shown = Outcome | 'unknown';
@@ -112,7 +113,7 @@ const SentScreen: React.FC<Props> = ({ language, loaded, txid, check, onExplorer
         </View>
       </ScrollView>
       <View style={styles.footer}>
-        <Button label={t(language, 'common.close')} kind="primary" onPress={onClose} />
+        <Button label={t(language, 'common.close')} kind="primary" onPress={() => onClose(shown === 'ok' || shown === 'failed')} />
       </View>
     </View>
   );

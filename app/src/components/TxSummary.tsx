@@ -28,10 +28,12 @@ function describe(language: Language, loaded: Loaded) {
       from: loaded.from,
       payments: [{ amount: `${formatAmount(view.amount, decimals)} ${view.asset}`, logos: [view.asset], to: view.to }],
       fee: { label: t(language, 'tx.maxFee'), value: `${formatAmount(view.maxFee, BNB_DECIMALS)} BNB` },
+      count: null,
     };
   }
   const { view } = loaded;
   const unit = view.chain ?? t(language, 'tx.chainUnknown');
+  const payees = view.outputs.filter(o => !o.change).length;
   return {
     chain: unit,
     chainLogos: chainSymbols(view.chain),
@@ -40,11 +42,17 @@ function describe(language: Language, loaded: Loaded) {
       .filter(o => !o.change)
       .map(o => ({ amount: `${formatAmount(o.amount, 8)} ${unit}`, logos: chainSymbols(view.chain), to: o.address ?? '-' })),
     fee: null,
+    count:
+      payees === 1
+        ? null
+        : payees === 0
+          ? t(language, 'tx.noRecipient')
+          : t(language, 'tx.recipientsTotal', { n: String(payees), amount: `${formatAmount(view.sendTotal, 8)} ${unit}` }),
   };
 }
 
 const TxSummary: React.FC<Props> = ({ language, loaded, title }) => {
-  const { chain, chainLogos, from, payments, fee } = describe(language, loaded);
+  const { chain, chainLogos, from, payments, fee, count } = describe(language, loaded);
   return (
     <View style={styles.card}>
       <View style={styles.head}>
@@ -54,6 +62,7 @@ const TxSummary: React.FC<Props> = ({ language, loaded, title }) => {
           <Text style={styles.label}>{chain}</Text>
         </View>
       </View>
+      {count !== null && <Text style={styles.count}>{count}</Text>}
       {payments.map((p, i) => (
         <View key={i} style={styles.payment}>
           <View style={styles.amountRow}>
@@ -99,6 +108,7 @@ const styles = StyleSheet.create({
   label: { color: Theme.colors.textMuted, fontSize: 12, fontWeight: '600' },
   payment: { gap: 2 },
   amount: { flexShrink: 1, color: Theme.colors.primary, fontSize: 20, fontWeight: '800' },
+  count: { color: Theme.colors.primary, fontSize: 15, fontWeight: '800' },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', gap: Theme.space.sm },
   address: { color: Theme.colors.textMuted, fontSize: 13, fontFamily: 'monospace' },
   addressStrong: { color: Theme.colors.text, fontWeight: '700' },

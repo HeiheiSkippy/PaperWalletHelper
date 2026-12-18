@@ -19,8 +19,7 @@ import { readTransaction } from '../core/btc/psbt';
 import { MAX_GAS_PRICE } from '../core/chain';
 import { attachSignature } from '../core/evm/broadcast';
 import { BNB_DECIMALS, EvmAsset, EvmError, TOKENS, Token, buildSend, gasLimitFor, readSend } from '../core/evm/send';
-import { EvmBatchView, readSendBatch } from '../core/evm/batch';
-import { EvmBatchTx, QrPayload, evmBatchHash, evmTxHash, qrParts } from '../core/qr';
+import { QrPayload, evmTxHash, qrParts } from '../core/qr';
 import { CallRequest, Client, RpcError } from '../core/rpc';
 import { parseAmount } from '../core/units';
 import { Loaded } from '../tx';
@@ -274,88 +273,6 @@ async function buildEvm(net: Net, req: SendRequest, asset: EvmAsset): Promise<Pe
     loaded: { kind: 'evm', from, unsigned, view: readSend(unsigned) },
     parts: qrParts({ kind: 'evm-tx', from, unsigned }),
     chain: 'BSC',
-  };
-}
-
-export type PendingBatch = { txs: EvmBatchTx[]; hash: Uint8Array; view: EvmBatchView; parts: string[] };
-
-// Several BSC recipients: one transaction each, consecutive nonces, one gas
-// price, balances checked against the totals.
-export async function buildEvmBatch(net: Net, req: SendRequest): Promise<PendingBatch> {
-  const asset = req.asset;
-  if (asset === 'BTC' || asset === 'BMB') {
-    throw new SendError('recipients', 'not a BSC send');
-  }
-  if (req.pays.length < 2) {
-    throw new SendError('recipients', 'a batch takes two or more recipients');
-  }
-  const from = req.wallet.address;
-  const pays = req.pays.map((p, i) => {
-    const to = normalizeAddress(p.to);
-    if (!to) {
-      throw new SendError('recipient', 'invalid recipient', i);
-    }
-    if (sameAddress(to, from)) {
-      throw new SendError('self', 'recipient is the sending wallet', i);
-    }
-    const amount = amountOf(asset, p.amount, i);
-    if (amount === 'all') {
-      throw new SendError('amount', 'all is for a single recipient', i);
-    }
-    return { to, amount };
-  });
-  pays.forEach((p, i) => {
-    if (pays.slice(0, i).some(q => sameAddress(q.to, p.to))) {
-      throw new SendError('duplicate', 'same recipient twice', i);
-    }
-  });
-  const [nonce, gasPrice, bnb] = await Promise.all([
-    net.client.nonce(from),
-    net.client.gasPrice(),
-    net.client.bnbBalance(from),
-  ]);
-  if (gasPrice <= 0n || gasPrice > MAX_GAS_PRICE) {
-    throw new SendError('gas-price', `gas price ${gasPrice} is over the cap`);
-  }
-  const limits: bigint[] = [];
-  for (const [i, p] of pays.entries()) {
-    const call =
-      asset === 'BNB'
-        ? { from, to: p.to, value: p.amount }
-        : { from, to: TOKENS[asset].address, data: ethHex.encode(erc20.transfer.encodeInput({ to: p.to, value: p.amount })) };
-    try {
-      limits.push(gasLimitFor(asset, await estimate(net, call)));
-    } catch (e) {
-      if (e instanceof SendError || e instanceof EvmError) {
-        throw new SendError(e.code, e.message, i);
-      }
-      throw e;
-    }
-  }
-  const total = pays.reduce((sum, p) => sum + p.amount, 0n);
-  const gas = limits.reduce((sum, l) => sum + l * gasPrice, 0n);
-  if (asset === 'BNB') {
-    if (total + gas > bnb) {
-      throw new SendError('insufficient', 'BNB balance does not cover the amounts and gas');
-    }
-  } else {
-    const balance = await net.client.tokenBalance(TOKENS[asset].address, from);
-    if (total > balance) {
-      throw new SendError('insufficient', 'token balance does not cover the amounts');
-    }
-    if (gas > bnb) {
-      throw new SendError('no-gas', 'BNB balance does not cover the gas');
-    }
-  }
-  const txs = pays.map((p, i) => ({
-    from,
-    unsigned: buildSend({ asset, to: p.to, amount: p.amount }, { nonce: nonce + BigInt(i), gasPrice, gasLimit: limits[i] }),
-  }));
-  return {
-    txs,
-    hash: evmBatchHash(txs),
-    view: readSendBatch(txs),
-    parts: qrParts({ kind: 'evm-batch', purpose: 'send', txs }),
   };
 }
 

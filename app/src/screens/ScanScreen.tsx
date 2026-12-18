@@ -21,16 +21,20 @@ type Props = {
   hint: string;
   above?: React.ReactNode;
   below?: React.ReactNode;
+  footer?: React.ReactNode;
+  over?: React.ReactNode; // a dialog over the whole screen
+  busy?: string; // shown in place of the camera
   progress?: { got: number; total: number } | null;
   onBack: () => void;
-  // Returns an error to show, null once the value has been taken, or
-  // undefined to keep reading (a multi-part QR still being collected).
-  onValue: (text: string) => string | null | undefined;
+  // Returns an error to show, null once the value has been taken, undefined
+  // to keep reading (a multi-part QR still being collected), or false to keep
+  // reading and leave the shown message.
+  onValue: (text: string) => string | null | undefined | false;
 };
 
 type Access = 'asking' | 'granted' | 'denied';
 
-const ScanScreen: React.FC<Props> = ({ language, title, hint, above, below, progress, onBack, onValue }) => {
+const ScanScreen: React.FC<Props> = ({ language, title, hint, above, below, footer, over, busy, progress, onBack, onValue }) => {
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
   // Capped by height so the messages under the camera stay on screen.
@@ -63,6 +67,9 @@ const ScanScreen: React.FC<Props> = ({ language, title, hint, above, below, prog
         return;
       }
       const error = onValue(event.nativeEvent.value);
+      if (error === false) {
+        return;
+      }
       if (error === null) {
         finished.current = true;
         return;
@@ -79,7 +86,9 @@ const ScanScreen: React.FC<Props> = ({ language, title, hint, above, below, prog
 
       <View style={styles.cameraArea}>
         <View style={[styles.frame, { width: frameSize, height: frameSize }]}>
-          {access === 'granted' ? (
+          {busy !== undefined ? (
+            <Text style={styles.blocked}>{busy}</Text>
+          ) : access === 'granted' ? (
             <>
               <QrScannerView style={styles.camera} active onQrCode={onQrCode} />
               <View style={styles.aim} pointerEvents="none">
@@ -98,7 +107,7 @@ const ScanScreen: React.FC<Props> = ({ language, title, hint, above, below, prog
       </View>
 
       <ScrollView style={styles.scroll} contentContainerStyle={styles.body}>
-        {access === 'denied' ? (
+        {busy !== undefined ? null : access === 'denied' ? (
           <>
             <Text style={styles.hint}>{t(language, 'scan.deniedHint')}</Text>
             <Button
@@ -129,6 +138,8 @@ const ScanScreen: React.FC<Props> = ({ language, title, hint, above, below, prog
         )}
         {below}
       </ScrollView>
+      {footer ? <View style={styles.footer}>{footer}</View> : null}
+      {over}
     </View>
   );
 };
@@ -152,7 +163,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   camera: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-  aim: { width: '64%', aspectRatio: 1 },
+  aim: { width: '64%', aspectRatio: 1 }, // QrScannerView.kt AIM reads only codes centred here
   corner: { position: 'absolute', width: 28, height: 28, borderColor: Theme.colors.primary },
   topLeft: { top: 0, left: 0, borderTopWidth: 3, borderLeftWidth: 3, borderTopLeftRadius: Theme.radius.sm },
   topRight: { top: 0, right: 0, borderTopWidth: 3, borderRightWidth: 3, borderTopRightRadius: Theme.radius.sm },
@@ -185,6 +196,7 @@ const styles = StyleSheet.create({
   },
   problemText: { color: Theme.colors.primary, fontSize: 14, fontWeight: '700' },
   wide: { width: '100%' },
+  footer: { paddingHorizontal: Theme.space.lg, paddingVertical: Theme.space.md },
 });
 
 export default ScanScreen;

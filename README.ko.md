@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-> 최신 버전: 서명앱 **1.2.0**, 전송앱 **1.3.0**. 달라진 점은 [릴리스](https://github.com/HeiheiSkippy/PaperWalletHelper/releases/tag/v1.3.0)에서 확인하세요.
+> 최신 버전: 서명앱·전송앱 **2.0.0**. 달라진 점은 [릴리스](https://github.com/HeiheiSkippy/PaperWalletHelper/releases/tag/v2.0.0)에서 확인하세요.
 
 BTC·BMB와 EVM(BSC) 종이지갑을 에어갭 방식으로 쓰게 해 주는 안드로이드 앱 한 쌍입니다.
 서명앱(PaperWallet Helper Offline)이 외부 연결을 끊은 기기에서 종이지갑의 개인키 QR로 거래에 서명하고,
@@ -24,11 +24,20 @@ BTC·BMB와 EVM(BSC) 종이지갑을 에어갭 방식으로 쓰게 해 주는 �
   수 있습니다. BTC·BMB 종이지갑은 모빅원이 등록을 받지 않기 때문에 이 방식으로 쓸 수 없습니다.
 - 서명앱은 서명하기 전에 거래를 다음과 같이 검증합니다.
   - BTC·BMB: 입력이 모두 발신 주소의 UTXO인지, 잔돈이 발신 주소로 돌아오는지, 수수료율이 상한을 넘지
-    않는지, SIGHASH_ALL인지 확인합니다.
-  - BSC: BNB 송금과 WBMB·MOVN·USDT 송금만 서명하고, 가스 가격 상한(3 gwei)과 가스 한도 범위를 확인합니다.
+    않는지, SIGHASH_ALL인지 확인합니다. 같은 수신 주소로 가는 출력이 여러 개이면 서명하지 않습니다.
+  - BSC: BNB 송금, WBMB·MOVN·USDT 송금, MOVN 모으기 거래만 서명하고, 가스 가격 상한(3 gwei)과 가스 한도 범위를
+    확인합니다. MOVN 모으기 거래는 승인과 가져오기의 상대가 집금 지갑일 때만, 가스비 보충은 집금 지갑에서
+    10모 지갑으로 정해진 금액 이하일 때만 서명합니다.
+- 서명앱은 거래 내역이 한 화면보다 길면 끝까지 내려 본 뒤에만 서명할 수 있습니다.
 - 전송앱은 BSC 거래를 만들기 전에 노드에 실행 결과를 미리 확인하고, 실패한다는 답이 오면 거래를 만들지
   않습니다. 전송한 뒤에는 거래가 블록에 포함됐는지 알려 줍니다.
-- 두 앱은 열 때마다 기기의 화면 잠금을 요구해 타인의 접근을 막습니다.
+- 전송앱의 MOVN 모으기로 여러 10모 지갑의 MOVN을 집금 지갑 하나로 모을 수 있습니다. 처음에 10모 지갑마다
+  집금 지갑에 MOVN 사용을 승인해 두면, 그 뒤에는 집금 지갑의 개인키 QR 하나로 서명해 모읍니다. 승인에는 한도가
+  없으므로, 집금 지갑의 개인키가 유출되면 승인한 10모 지갑의 MOVN도 옮겨질 수 있습니다. 승인은 전송앱에서
+  취소할 수 있습니다.
+- 서명앱은 열 때마다, 전송앱은 켤 때 기기의 화면 잠금을 요구해 타인의 접근을 막습니다. 저장된 모으기 그룹이 있으면
+  전송앱의 MOVN 모으기에 들어갈 때 한 번 더 인증해야 하며, 모으기 그룹 목록은 화면 잠금 인증과 묶인 키로
+  암호화해 저장합니다.
 - 화면 캡처와 녹화가 차단되고, 다른 앱이 화면을 덮은 상태에서는 터치를 받지 않습니다.
 
 ## 지원 범위
@@ -75,8 +84,11 @@ E1:0E:AE:85:9D:30:CA:63:57:E4:85:FD:74:4D:18:1D:B1:A9:3C:DD:3C:EF:05:9E:D6:8C:93
 | `app/src/core/chain.ts` | 체인 ID, 토큰 계약 주소, 가스 가격 상한 |
 | `app/src/core/qr.ts` | 두 앱 사이의 QR 형식(BC-UR), 모빅원 서명 요청(eth-sign-request) 읽기와 서명 응답(eth-signature) |
 | `app/src/core/cbor.ts` | 모빅원 서명 요청의 CBOR 해석 |
+| `app/src/core/collect/bundle.ts` | 서명할 수 있는 MOVN 모으기 거래 판정(승인, 가져오기, 승인 취소, 가스비 보충) |
+| `app/src/core/collect/signSession.ts` | MOVN 모으기 서명: 필요한 개인키 QR을 차례로 읽고, 지갑마다 그 지갑의 거래에만 서명 |
 | `app/android/app/src/signer/AndroidManifest.xml` | 서명앱의 네트워크 권한 제거 |
 | `app/android/app/src/main/java/io/github/heiheiskippy/paperwallethelper/MainActivity.kt` | 화면 캡처 차단, 덮인 화면의 터치 차단, 서명앱이 내려가면 종료 |
+| `app/android/app/src/main/java/io/github/heiheiskippy/paperwallethelper/CollectStore.kt` | 모으기 그룹 목록의 암호화 저장 |
 
 ## 소스에서 직접 빌드하는 방법
 
@@ -107,9 +119,9 @@ APK는 `out/`에 생성되며 저장소에 있는 시험용 키로 서명됩니�
 ## 배포본이 소스와 일치하는지 확인하는 방법
 
 공식 APK도 위의 컨테이너에서 빌드합니다. 릴리스에 적힌 커밋을 받아(`git checkout <커밋 해시>`) 위 명령 그대로
-빌드하면 배포본과 서명만 다른 APK가 나와야 합니다. 다만 지금 `Dockerfile`은 우분투 패키지와 일부 안드로이드
-구성 요소의 세부 버전까지는 고정하지 않아, 시간이 지나 다시 빌드하면 내용이 조금 다를 수 있습니다. 다음 버전에서
-이 부분도 고정할 예정입니다. 네이티브 라이브러리에 빌드 경로가 들어가므로 컨테이너 안의 경로(`/work/PaperWalletHelper`)는
+빌드하면 배포본과 서명만 다른 APK가 나와야 합니다. 우분투 패키지는 날짜를 고정한 우분투 스냅숏 저장소에서
+받고, 안드로이드 구성 요소와 라이브러리는 `Dockerfile`과 `app/android/gradle/verification-metadata.xml`에 적힌 해시로
+확인합니다. 받은 파일이 다르면 빌드가 멈춥니다. 네이티브 라이브러리에 빌드 경로가 들어가므로 컨테이너 안의 경로(`/work/PaperWalletHelper`)는
 바꾸지 않습니다.
 
 비교는 서명 파일(`META-INF/MANIFEST.MF`, `META-INF/*.SF`, `*.RSA`, `*.DSA`, `*.EC`)을 뺀 압축 항목을 대조하거나

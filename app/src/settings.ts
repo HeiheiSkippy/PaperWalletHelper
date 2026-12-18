@@ -42,18 +42,28 @@ export function loadSettings(): Settings {
 // Keys not named in extra (the online app's send records) are kept, so saving
 // wallets never drops them.
 export function saveSettings(settings: Settings, extra: Record<string, unknown> = {}): boolean {
-  return settingsStore().save(JSON.stringify({ ...(loadStored() ?? {}), ...extra, ...settings }));
+  // A keystore error throws instead of returning false; both are a failed save.
+  try {
+    return settingsStore().save(JSON.stringify({ ...(loadStored() ?? {}), ...extra, ...settings }));
+  } catch {
+    return false;
+  }
 }
 
 // Replaces one key and reads it back, so the caller knows it is on disk.
 export function saveStoredKey(key: string, value: unknown): boolean {
-  const data = loadStored() ?? {};
-  const text = JSON.stringify({ ...data, [key]: value });
-  if (!settingsStore().save(text)) {
+  // A keystore error throws instead of returning false; both are a failed save.
+  try {
+    const data = loadStored() ?? {};
+    const text = JSON.stringify({ ...data, [key]: value });
+    if (!settingsStore().save(text)) {
+      return false;
+    }
+    const back = loadStored();
+    return back !== null && JSON.stringify(back[key]) === JSON.stringify(value);
+  } catch {
     return false;
   }
-  const back = loadStored();
-  return back !== null && JSON.stringify(back[key]) === JSON.stringify(value);
 }
 
 export function settingsTampered(): boolean {

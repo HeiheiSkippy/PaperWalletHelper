@@ -33,6 +33,8 @@ type Props = {
   fees: FeeChoice | 'loading' | 'failed';
   busy: boolean;
   error: string | null;
+  // A record of this wallet and asset is still unchecked: a warning only.
+  unsettled: boolean;
   steps: React.ReactNode;
   onDraft: (draft: Draft) => void;
   onBack: () => void;
@@ -62,6 +64,7 @@ const SendFormScreen: React.FC<Props> = ({
   fees,
   busy,
   error,
+  unsettled,
   steps,
   onDraft,
   onBack,
@@ -132,6 +135,11 @@ const SendFormScreen: React.FC<Props> = ({
         contentContainerStyle={styles.body}
         keyboardShouldPersistTaps="handled"
         pointerEvents={busy ? 'none' : 'auto'}>
+        {unsettled && (
+          <View style={[styles.notice, styles.unsettled]}>
+            <Text style={styles.unsettledText}>{t(language, 'bc.form.unsettled', { asset: draft.asset })}</Text>
+          </View>
+        )}
         <View style={styles.card}>
           <Text style={styles.label}>{t(language, 'tx.from')}</Text>
           <View style={styles.fromHead}>
@@ -366,6 +374,8 @@ const styles = StyleSheet.create({
     borderColor: Theme.colors.dangerText,
   },
   noticeText: { color: Theme.colors.text, fontSize: 14, lineHeight: 21 },
+  unsettled: { marginTop: 0, borderColor: Theme.colors.primary, backgroundColor: Theme.colors.primaryBg },
+  unsettledText: { color: Theme.colors.primary, fontSize: 14, fontWeight: '700', lineHeight: 21 },
   pressed: { opacity: 0.7 },
   footer: { paddingHorizontal: Theme.space.lg, paddingTop: Theme.space.md },
   busy: { minHeight: 48 },

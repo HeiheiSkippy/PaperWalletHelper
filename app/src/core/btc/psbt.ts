@@ -29,6 +29,7 @@ export type BtcBlock =
   | { kind: 'sighash'; index: number }
   | { kind: 'signed-input'; index: number }
   | { kind: 'unreadable-output'; index: number }
+  | { kind: 'duplicate-output'; index: number }
   | { kind: 'fee-rate'; feeRate: number; max: number }
   | { kind: 'not-this-key' };
 
@@ -124,6 +125,7 @@ export function readTransaction(psbt: Uint8Array): BtcTxView {
   }
 
   const outputs: BtcOutput[] = [];
+  const paid: Uint8Array[] = [];
   let outputTotal = 0n;
   let changeTotal = 0n;
   for (let i = 0; i < tx.outputsLength; i++) {
@@ -140,6 +142,14 @@ export function readTransaction(psbt: Uint8Array): BtcTxView {
     }
     if (address === null) {
       blocked.push({ kind: 'unreadable-output', index: i });
+    }
+    // Two payments to one address would show as two recipients; our
+    // broadcaster never builds that.
+    if (!change) {
+      if (paid.some(p => sameBytes(p, out.script!))) {
+        blocked.push({ kind: 'duplicate-output', index: i });
+      }
+      paid.push(out.script);
     }
     weight += (8 + 1 + out.script.length) * 4;
   }
